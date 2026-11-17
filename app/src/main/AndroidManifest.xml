@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- P9d：使用时长（数字健康 / 「常用应用」类别）。
+         宿主 com.miui.home 虽然在清单里声明了该权限，但 AppOps 是 default（实测调用被拒），
+         而模块不能改宿主清单、也不应依赖 root 改 AppOps —— 由**模块自己**持有并让用户
+         在系统「使用情况访问」里授权本应用，读到数据后经桥推进宿主桌面。 -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+
     <!-- hotfix7：包可见性。设置页（模块 App 进程）的应用选择列表自建应用清单
          （AppRepository PackageManager MAIN/LAUNCHER 查询），Android 11+ 无此声明
          只能看到系统默认可见的少数应用 —— 隐藏应用/文件夹/图标包等所有选应用入口

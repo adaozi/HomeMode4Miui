@@ -71,7 +71,9 @@ class GraceSettingsHostEngine(
      * 设置页在模块进程自行枚举，可见集可能少于宿主（MIUI 裁剪第三方调用方），
      * 隐藏应用/文件夹选应用等入口按本清单补差集，保证与抽屉同源。
      */
-    private val appCatalog: () -> List<GraceSettingsBridge.AppWire> = { emptyList() },
+    private val appCatalog: () -> List<GraceSettingsBridge.AppWire> = { emptyList() },    /** P9d：模块进程读到的使用时长（宿主无 AppOps 授权）→ 桌面 VM 更新 usage。 */
+    private val onUsage: (com.galaxyrio.gracelauncher.data.UsageSnapshot) -> Unit = {},
+
 ) {
     private val database by lazy { runCatching { LauncherDatabase.getInstance(context) }.getOrNull() }
     private val settingsRepository by lazy { database?.let { LauncherSettingsRepository(it) } }
@@ -208,6 +210,13 @@ class GraceSettingsHostEngine(
                     favoritesStore.toggle(key, favoritesStore.currentOrder().orEmpty())
                 }.onFailure { ModLog.e("GraceSettingsHostEngine: toggle favorite $key failed", it) }
                     .isSuccess
+            }
+            // P9d：模块侧读到的使用时长推给桌面（宿主自身没有 AppOps 授权，调用会被拒）。
+            // 不落库、不回推快照 —— 纯内存态，由 VM 持有并在下次刷新时覆盖。
+            GraceSettingsBridge.Cmd.PUSH_USAGE -> {
+                val usage = GraceSettingsBridge.decodeUsage(json) ?: return false
+                onUsage(usage)
+                false // 已主动分发，不需要 pushSnapshot
             }
             // 审计修缮（2026-10-16）：CATEGORIZE 分支已删（发送端零消费）
             // 审计修缮（2026-10-16）：删除 PS_REQUEST/PS_SETTINGS/PS_REORDER/PS_RESET_APPEARANCE

@@ -1479,3 +1479,34 @@ renders several rows"*），每行的图标形状/缩放/名字/手势与收藏�
 **链路（开启开关后即生效）**：
 设置 → 数字健康 → 启用 → `refreshUsage()` 取 `UsageRepository.refresh(...)` →
 `usage.openCounts` → `categoryItems(FrequentlyOpened)` → 桌面「常用应用」类别行。
+
+### P9e 使用时长改由模块进程读取（v2.9.187-usage-via-module / versionCode 203，2026-11-17）
+
+**用户约束**：不要依赖 root 改系统状态；优先调用系统原有能力。
+
+**RE 结论**（宿主 `MiuiHomeOS2.apk`）：
+- 类 `com.miui.home.launcher.AppUsageMonitor` 不是使用统计 —— 字段是
+  `openTimestamps / currentMode / temperatureControlRunnable`，用途是"打开次数 + 温控策略"，不提供使用时长。
+- 宿主清单**确实声明**了 `android.permission.PACKAGE_USAGE_STATS`，但 `appops get com.miui.home
+  GET_USAGE_STATS` = `default` 且 `rejectTime` 有值 → 调用被拒。privacy 权限不会因私签名自动放行。
+- 结论：宿主内读不到使用时长，且模块不能改宿主清单/AppOps。
+
+**方案（不需要 root）**：改由**模块进程**读取，读到后经桥推给宿主桌面。
+- [x] 模块 `AndroidManifest.xml` 声明 `PACKAGE_USAGE_STATS`（用户可在系统
+  「使用情况访问」里给「HomeMode4Miui」授权 —— 该列表按清单声明枚举，宿主不会出现）。
+- [x] `GraceSettingsBridge`：`Cmd.PUSH_USAGE` + `encodeUsage` / `decodeUsage`
+  （day / week / month / ranking / openCounts 五个 map + hasAccess / failed / updatedAt）。
+- [x] `SettingsViewModel.refreshModuleUsage()`：模块侧 `UsageRepository.get(...)` 读
+  （`hasAccess()` 判定 + `refresh(settings, forceRanking=true, needOpenCounts=true)`），
+  更新模块 UI 的 usage 后 `send(PUSH_USAGE, json)`。
+- [x] `refreshUsageRanking` 动作改指向 `refreshModuleUsage()`（此前只发 `REFRESH_USAGE` 给宿主，
+  而宿主没权限 → 点"立即刷新"永远无效）。
+- [x] `requestUsageAccess` 改回**不用 root**：打开系统「使用情况访问」页让用户授权模块
+  （此前实现是 `appops set com.miui.home ...`，依赖 root，已按用户要求撤销；
+  宿主 AppOps 也已恢复 `default`）。
+- [x] `GraceSettingsHostEngine`：新增 `onUsage` 回调 + `PUSH_USAGE` 分支（不落库、不回推快照，
+  纯内存态由 VM 持有）；`GraceHomeViewModel` 构造时注入 → `uiState.usage` 更新。
+- [x] 验证：装机零 FATAL；临时用 `adb shell appops set com.homemode4miui GET_USAGE_STATS allow`
+  确认链路（正式使用时由用户自己在系统设置里授权）。
+
+**用户授权路径**：设置 → 应用 → 特殊应用权限 → 使用情况访问 → **HomeMode4Miui** → 允许。

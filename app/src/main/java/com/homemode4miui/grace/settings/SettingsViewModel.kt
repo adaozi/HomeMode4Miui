@@ -467,8 +467,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         },
-        refreshUsageRanking = { send(GraceSettingsBridge.Cmd.REFRESH_USAGE) },
-        requestUsageAccess = { openUsageAccessSettings() },
+        // 模块侧读使用时长（宿主无 AppOps 授权）→ 读完推给桌面，见 refreshModuleUsage()
+        refreshUsageRanking = { refreshModuleUsage() },
+        requestUsageAccess = {
+            // 授权对象是**模块自己**（模块 manifest 已声明 PACKAGE_USAGE_STATS）。
+            // 宿主 com.miui.home 虽然也声明了，但 AppOps 实测是 default（调用被拒），
+            // 模块既不能改宿主清单、也不应依赖 root 改 AppOps —— 由用户在系统「使用情况访问」
+            // 里给「HomeMode4Miui」授权，读到数据后经 PUSH_USAGE 推给宿主桌面。
+            openUsageAccessSettings()
+                },
         toggleCategoryItem = { id, app ->
             // 收藏类别（settings-favorites）：成员不存 appCategories.itemKeys，而是
             // 宿主 SP 里的收藏序（LauncherUiState.categoryItems 读取时派生）——
@@ -620,6 +627,35 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** 上游 1.2.3：跳系统「使用情况访问」授权页（数字健康 / 常用应用类别的数据前置）。 */
+    /**
+     * P9d：在模块进程读使用时长并推给宿主桌面。
+     *
+     * 为什么在模块读：宿主（com.miui.home）的 GET_USAGE_STATS AppOps 是 default（实测调用被拒），
+     * 模块无法改宿主权限；模块自己声明并让用户授权后即可读取，再经 PUSH_USAGE 推给桌面。
+     */
+    fun refreshModuleUsage() {
+        viewModelScope.launch {
+            val settings = _uiState.value.settings.digitalWellbeing
+            val repository = com.galaxyrio.gracelauncher.data.UsageRepository.get(getApplication())
+            val access = runCatching { repository.hasAccess() }.getOrDefault(false)
+            val usage = runCatching {
+                if (!settings.enabled || !access) com.galaxyrio.gracelauncher.data.UsageSnapshot(hasAccess = access)
+                else repository.refresh(settings, forceRanking = true, needOpenCounts = true)
+            }.getOrElse { com.galaxyrio.gracelauncher.data.UsageSnapshot(hasAccess = access, failed = true) }
+            _uiState.update { it.copy(usage = usage) }
+            com.homemode4miui.util.ModLog.i("refreshModuleUsage: access=" + access
+                + " day=" + usage.day.size + " openCounts=" + usage.openCounts.size)
+            send(GraceSettingsBridge.Cmd.PUSH_USAGE,
+                json = GraceSettingsBridge.encodeUsage(usage).toString())
+        }
+    }
+
+    /**
+     * P9d：在模块进程读使用时长并推给宿主桌面。
+     *
+     * 为什么在模块读：宿主（com.miui.home）的 GET_USAGE_STATS AppOps 是 default（实测调用被拒），
+     * 模块无法改宿主权限；模块自己声明并让用户授权后即可读取，再经 PUSH_USAGE 推给桌面。
+     */
     private fun openUsageAccessSettings() {
         runCatching {
             val intent = android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)

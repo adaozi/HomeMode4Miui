@@ -72,6 +72,9 @@ object GraceSettingsBridge {
         const val TOGGLE_FAVORITE = "settings_toggle_favorite"   // EXTRA_ARG1 = LauncherApp.key
         // UI 动作命令：数字健康「立即刷新」→ 宿主桌面重算常用应用排名（无参数、不回带数据）
         const val REFRESH_USAGE = "settings_refresh_usage"
+        // P9d：模块进程读到的使用时长推给宿主桌面（宿主自身没有 AppOps 授权，见 manifest 注释）。
+        // EXTRA_JSON = UsageSnapshot 的扁平 JSON（day/week/month/ranking/openCounts 五个 map + hasAccess）。
+        const val PUSH_USAGE = "settings_push_usage"
         const val DELETE_ICON_DESIGNS = "settings_del_icons"     // EXTRA_JSON = [key..]
         const val REMEMBER_SHORTCUT = "settings_remember_shortcut" // EXTRA_JSON = shortcut 字段
         // 审计修缮（2026-10-16）：删除 REORDER_FAVORITES / CATEGORIZE 常量 —— 发送端
@@ -263,6 +266,36 @@ object GraceSettingsBridge {
      * 增量应用（宿主侧）：delta 只含被改列，未出现列保持 current。
      * 与 encodeRow 同列名；类型按列语义解析。
      */
+    /** UsageSnapshot ↔ JSON（桥用；只传数字，键为包名/应用 key）。 */
+    fun encodeUsage(usage: com.galaxyrio.gracelauncher.data.UsageSnapshot): JSONObject = JSONObject().apply {
+        put("hasAccess", usage.hasAccess)
+        put("failed", usage.failed)
+        put("updatedAt", usage.updatedAt)
+        put("day", JSONObject(usage.day as Map<*, *>))
+        put("week", JSONObject(usage.week as Map<*, *>))
+        put("month", JSONObject(usage.month as Map<*, *>))
+        put("ranking", JSONObject(usage.ranking as Map<*, *>))
+        put("openCounts", JSONObject(usage.openCounts as Map<*, *>))
+    }
+
+    fun decodeUsage(json: String?): com.galaxyrio.gracelauncher.data.UsageSnapshot? = json?.let { raw ->
+        runCatching {
+            val o = JSONObject(raw)
+            fun mapOf(name: String): Map<String, Long> {
+                val obj = o.optJSONObject(name) ?: return emptyMap()
+                return obj.keys().asSequence().associateWith { obj.optLong(it) }
+            }
+            com.galaxyrio.gracelauncher.data.UsageSnapshot(
+                hasAccess = o.optBoolean("hasAccess"),
+                failed = o.optBoolean("failed"),
+                updatedAt = o.optLong("updatedAt"),
+                day = mapOf("day"), week = mapOf("week"), month = mapOf("month"),
+                ranking = mapOf("ranking"), openCounts = mapOf("openCounts"),
+            )
+        }.getOrNull()
+    }
+
+    /** UsageSnapshot ↔ JSON（桥用；只传数字，键为包名/应用 key）。 */
     fun applyDelta(current: LauncherSettings, delta: JSONObject): LauncherSettings {
         var s = current
         fun set(block: (LauncherSettings) -> LauncherSettings) { s = block(s) }

@@ -94,6 +94,7 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
             },
             onWeatherRefresh = { refreshWeatherForSettings() },
             onRefreshUsage = { refreshUsage(forceRanking = true) },
+            onUsage = { usage -> _uiState.update { it.copy(usage = usage) } },
             appCatalog = {
                 _uiState.value.apps.map { app ->
                     com.homemode4miui.bridge.GraceSettingsBridge.AppWire(
