@@ -49,6 +49,8 @@ data class LauncherActions(
     val toggleCategoryItem: (String, LauncherApp) -> Unit = { _, _ -> },
     /** 上游 1.2.2：申请使用时长权限（常用应用类别的前置）。 */
     val requestUsageAccess: () -> Unit = {},
+    /** 上游 1.2.3：立即重算「常用应用」排名（数字健康页按钮）。 */
+    val refreshUsageRanking: () -> Unit = {},
     val applyClockStyle: suspend (ClockStyle) -> Boolean = { false },
     val deleteFonts: suspend (Set<String>) -> Boolean = { false },
     val applyIconDesign: suspend (ItemIcon) -> Boolean = { false },

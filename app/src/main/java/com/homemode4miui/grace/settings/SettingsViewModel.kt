@@ -467,6 +467,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         },
+        refreshUsageRanking = { send(GraceSettingsBridge.Cmd.REFRESH_USAGE) },
+        requestUsageAccess = { openUsageAccessSettings() },
         toggleCategoryItem = { id, app ->
             // 收藏类别（settings-favorites）：成员不存 appCategories.itemKeys，而是
             // 宿主 SP 里的收藏序（LauncherUiState.categoryItems 读取时派生）——
@@ -615,6 +617,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+    }
+
+    /** 上游 1.2.3：跳系统「使用情况访问」授权页（数字健康 / 常用应用类别的数据前置）。 */
+    private fun openUsageAccessSettings() {
+        runCatching {
+            val intent = android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            getApplication<Application>().startActivity(intent)
+        }.onFailure { com.homemode4miui.util.ModLog.e("openUsageAccessSettings failed", it) }
     }
 
     private fun openWeatherApp() {

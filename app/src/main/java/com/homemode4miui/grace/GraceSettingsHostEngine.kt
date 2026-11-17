@@ -63,6 +63,9 @@ class GraceSettingsHostEngine(
     private val weatherJson: () -> String? = { null },
     /** B6.2：设置页「刷新天气」→ 宿主引擎重读（新数据经 onState → VM 推快照回带）。 */
     private val onWeatherRefresh: () -> Unit = {},
+    /** 上游 1.2.3：数字健康「立即刷新」→ 桌面侧重算使用时长排名。 */
+    private val onRefreshUsage: () -> Unit = {},
+
     /**
      * 宿主应用清单（组件/展示名/serial）→ 随快照回带设置页。
      * 设置页在模块进程自行枚举，可见集可能少于宿主（MIUI 裁剪第三方调用方），
@@ -211,6 +214,8 @@ class GraceSettingsHostEngine(
             // 接收分支 —— 协议常量已随发送端缺位一并移除（见 GraceSettingsBridge.Cmd）。
             // 私密空间「锁」侧（configure/close）与外观重置走既有 MUTATE_SETTINGS/PS_CLOSE。
             GraceSettingsBridge.Cmd.PS_CLOSE -> { privateSpace?.close(); true }
+            // UI 动作：数字健康立即刷新（数据面由 refreshUsage 自己落 uiState，不经 apply）
+            GraceSettingsBridge.Cmd.REFRESH_USAGE -> { onRefreshUsage(); false }
             // hotfix2：设置页"移动小部件" → 桌面 editingHome（原版同进程直改 UI 状态，
             // 本仓跨进程只能发命令；返回 false = 纯 UI 动作，不触发快照回推/onMutated）
             GraceSettingsBridge.Cmd.MOVE_WIDGET -> { onMoveWidget(); false }

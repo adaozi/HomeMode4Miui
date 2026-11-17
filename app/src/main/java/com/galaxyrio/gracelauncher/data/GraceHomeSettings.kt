@@ -46,6 +46,11 @@ data class GraceHomeSettings(
      * 此前缺这个字段导致桌面侧永远拿不到用户创建的类别（类别行不显示）。
      */
     val appCategories: List<AppCategory>? = null,
+    /**
+     * 上游 1.2.3：数字健康（应用使用时长）。类别「常用应用」动态规则的前置开关。
+     * 同 appCategories：桌面 SP 模型必须有这个字段，否则桌面侧永远读到默认值（关闭）。
+     */
+    val digitalWellbeing: DigitalWellbeingSettings = DigitalWellbeingSettings(),
     /** B6.1：媒体控制（原版默认 true；实际显示还需通知监听权限，无权限自然隐藏）。 */
     val mediaPlayer: Boolean = true,
     /** B6.1：无播放会话时常驻占位播放器（原版默认 false）。 */
@@ -123,6 +128,7 @@ data class GraceHomeSettings(
                    showBatteryPercentage: Boolean = true, mediaPlayer: Boolean = true,
                    calendarPreferencesJson: String? = null,
                    appCategoriesJson: String? = null,
+                   digitalWellbeingJson: String? = null,
                    mediaAlwaysVisible: Boolean = false, mediaAppKey: String? = null,
                    clockAppKey: String? = null, allowHapticFeedback: Boolean = true,
                    weatherEnabled: Boolean = false,
@@ -156,6 +162,7 @@ data class GraceHomeSettings(
             showBatteryPercentage = showBatteryPercentage,
             calendar = CalendarPreferences.decode(calendarPreferencesJson),
             appCategories = AppCategory.decode(appCategoriesJson),
+            digitalWellbeing = DigitalWellbeingSettings.decode(digitalWellbeingJson),
             mediaPlayer = mediaPlayer,
             mediaAlwaysVisible = mediaAlwaysVisible,
             mediaAppKey = mediaAppKey,
@@ -214,6 +221,7 @@ class GraceHomeSettingsStore(context: Context) {
         showBatteryPercentage = preferences.getBoolean(KEY_SHOW_BATTERY, true),
         calendarPreferencesJson = preferences.getString(KEY_CALENDAR_PREFERENCES, null),
         appCategoriesJson = preferences.getString(KEY_APP_CATEGORIES, null),
+        digitalWellbeingJson = preferences.getString(KEY_DIGITAL_WELLBEING, null),
         mediaPlayer = preferences.getBoolean(KEY_MEDIA_PLAYER, true),
         mediaAlwaysVisible = preferences.getBoolean(KEY_MEDIA_ALWAYS, false),
         mediaAppKey = preferences.getString(KEY_MEDIA_APP, null),
@@ -257,6 +265,7 @@ class GraceHomeSettingsStore(context: Context) {
         putBoolean(KEY_SHOW_BATTERY, settings.showBatteryPercentage)
         putString(KEY_CALENDAR_PREFERENCES, settings.calendar.encode())
         putString(KEY_APP_CATEGORIES, settings.appCategories?.let(AppCategory::encode))
+        putString(KEY_DIGITAL_WELLBEING, settings.digitalWellbeing.encode())
         putBoolean(KEY_MEDIA_PLAYER, settings.mediaPlayer)
         putBoolean(KEY_MEDIA_ALWAYS, settings.mediaAlwaysVisible)
         // putString(key, null) = 移除语义（读侧 getString 回 null = 默认行为）
@@ -322,6 +331,7 @@ class GraceHomeSettingsStore(context: Context) {
         const val KEY_FONT_COLORS = "font_colors"
         const val KEY_CALENDAR_PREFERENCES = "calendar_preferences"
         const val KEY_APP_CATEGORIES = "app_categories"
+        const val KEY_DIGITAL_WELLBEING = "digital_wellbeing"
         const val KEY_WORK_PROFILE = "work_profile"
         const val KEY_APP_FONT_ID = "app_font_id"
         const val KEY_ICON_DESIGN = "icon_design_json"

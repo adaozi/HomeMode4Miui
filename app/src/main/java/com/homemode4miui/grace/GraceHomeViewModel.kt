@@ -71,11 +71,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 class GraceHomeViewModel(application: Application) : AndroidViewModel(application) {
     private val favoritesStore = FavoritesStore(application)
     private val appRepository = AppRepository(application)
     private val settingsRepository = GraceSettingsRepository(application)
+    /** 上游 1.2.3：使用时长采集（数字健康 / 常用应用类别）。 */
+    private val usageRepository = com.galaxyrio.gracelauncher.data.UsageRepository.get(application)
+    private var usageJob: kotlinx.coroutines.Job? = null
     /** P6（B6.2）：日程仓储已迁至 AgendaFeed（2026-11-15 拆分第 2 步）。 */
     /** P6（B6.1/B6.2/B6.3）：桥快照接收（模块 App 进程 → 宿主进程显式广播）。 */
     private val bridgeReceiver = GraceBridgeReceiver(this)
@@ -88,6 +93,7 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
                 if (w.status == WeatherStatus.Disabled) null else GraceBridge.encodeWeatherWire(w)
             },
             onWeatherRefresh = { refreshWeatherForSettings() },
+            onRefreshUsage = { refreshUsage(forceRanking = true) },
             appCatalog = {
                 _uiState.value.apps.map { app ->
                     com.homemode4miui.bridge.GraceSettingsBridge.AppWire(
@@ -249,6 +255,13 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
         bridge.requestSnapshot()
         // B6.2：天气首装载（本进程直读小米天气 provider；后续 ContentObserver 失效）
         weather.refresh("mount")
+        // 数字健康：首刷 + 设置变化跟随（enabled 变化时才真正查询，见 refreshUsage）
+        refreshUsage()
+        viewModelScope.launch {
+            _uiState.map { it.settings.digitalWellbeing }.distinctUntilChanged().collect {
+                refreshUsage()
+            }
+        }
         // 设置域（拆分第 7 步）：启动 settings / hidden_apps / folders 三条 Room 观察流
         settings.start()
         // 快捷方式域（拆分第 6 步）：启动 saved_shortcuts 流跟随 + 注册系统 shortcut 回调
@@ -397,6 +410,42 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
     private fun onSettingsMutated() = settings.onMutated()
 
     fun updateSettings(transform: (GraceHomeSettings) -> GraceHomeSettings) = settings.update(transform)
+
+    /**
+     * 上游 1.2.3：刷新应用使用时长（数字健康）。
+     * 只有在 digitalWellbeing 开启且有 UsageStats 权限时才真正查询；否则仅同步 hasAccess，
+     * 让「常用应用」类别如实显示为空（而不是偷偷用默认值）。
+     */
+    fun refreshUsage(forceRanking: Boolean = false) {
+        val state = _uiState.value
+        if (state.isLoadingApps && state.apps.isEmpty()) return
+        val settings = state.settings.digitalWellbeing
+        val access = runCatching { usageRepository.hasAccess() }.getOrDefault(false)
+        if (!settings.enabled || !access) {
+            _uiState.update { it.copy(usage = com.galaxyrio.gracelauncher.data.UsageSnapshot(hasAccess = access)) }
+            return
+        }
+        val needOpenCounts = state.settings.appCategories.orEmpty().any { category ->
+            category.inclusion == com.galaxyrio.gracelauncher.data.CategoryInclusion.Dynamic &&
+                category.dynamicRule == com.galaxyrio.gracelauncher.data.CategoryDynamicRule.FrequentlyOpened
+        }
+        _uiState.update { it.copy(usage = it.usage.copy(hasAccess = true, loading = true)) }
+        usageJob?.cancel()
+        usageJob = viewModelScope.launch {
+            val result = runCatching { usageRepository.refresh(settings, forceRanking, needOpenCounts) }
+                .getOrElse { com.galaxyrio.gracelauncher.data.UsageSnapshot(hasAccess = access) }
+            // 结果只在设置没变的前提下写回（避免旧结果覆盖新设置）
+            if (_uiState.value.settings.digitalWellbeing == settings) {
+                _uiState.update { it.copy(usage = result) }
+            }
+        }
+    }
+
+    /**
+     * 上游 1.2.3：刷新应用使用时长（数字健康）。
+     * 只有在 digitalWellbeing 开启且有 UsageStats 权限时才真正查询；否则仅同步 hasAccess，
+     * 让「常用应用」类别如实显示为空（而不是偷偷用默认值）。
+     */
 
     /** Home 键回桌面（GraceHomeView.onHomeIntent 转发）：复位抽屉/搜索两态。 */
     fun requestReturnHome() {

@@ -1423,3 +1423,33 @@ renders several rows"*），每行的图标形状/缩放/名字/手势与收藏�
 上游类别内联在 `HomeScreen` 的 `entries` 渲染里（与收藏同一 LazyColumn 序列）；
 模块因 HomeScreen 仍是「区块 + 收藏」两段式，用 `blockOrder` 的 `"category:<id>"` 分支调用本组件。
 行级视觉已一致，差别只在"类别作为可排序条目的实现位置"。
+
+### P9d 数字健康（v2.9.185-digital-wellbeing / versionCode 201，2026-11-16）
+
+上游 1.2.3 的应用使用时长体系，目的是让类别「常用应用」动态规则与行尾时长标签可用。
+
+**这次严格按 5 个落点一次做全**（类别那次漏了 ④/⑤，返工三轮）：
+
+| 落点 | 内容 | 状态 |
+| --- | --- | --- |
+| ① 模型 | `LauncherSettings.digitalWellbeing` | P0 已有 |
+| ② Room | `digitalWellbeingJson` 列 | P0 已有 |
+| ③ 桥 | `encodeRow` / `decodeRow` / `applyDelta` | P1 已有 |
+| ④ 桌面 SP | `GraceHomeSettings.digitalWellbeing` + `KEY_DIGITAL_WELLBEING` + load/save + `GraceSettingsRepository` 三处映射 | **本批补** |
+| ⑤ 适配层 | `toLauncherSettings` 映射 `digitalWellbeing` / `usage` | **本批补** |
+
+- [x] `GraceHomeUiState` 加 `usage: UsageSnapshot`。
+- [x] `GraceHomeViewModel.refreshUsage(forceRanking)`：无开关/无权限时只同步 `hasAccess`（不偷偷用默认值）；
+  有权限则 `UsageRepository.refresh(settings, forceRanking, needOpenCounts)` 写入 `usage`，
+  结果只在设置未变时回写（防旧结果覆盖新设置）。`init` 首刷 + `digitalWellbeing` 变化跟随。
+  `needOpenCounts` 由是否存在「常用应用」动态类别决定。
+- [x] `ui/settings/DigitalWellbeingSettings.kt`（168 行，拷上游）：总开关、显示档位、刷新频率、立即刷新、
+  上次刷新时间。**函数改名为 `DigitalWellbeingSettingsScreen`** —— 原名与 `data.DigitalWellbeingSettings`
+  类同名，跨文件调用 `DigitalWellbeingSettings(...)` 会被解析成类构造而不是 Composable。
+- [x] 路由 `SettingsPage.DigitalWellbeing` + 生产力设置第 10 项入口（图标用 `LauncherSymbol.History2`）。
+- [x] `LauncherActions` 加 `refreshUsageRanking`；新桥命令 `Cmd.REFRESH_USAGE` →
+  宿主 `onRefreshUsage` 回调 → `refreshUsage(forceRanking = true)`；`requestUsageAccess` 跳系统
+  `ACTION_USAGE_ACCESS_SETTINGS`。
+- [x] 验证：`assembleRelease` 通过；装机零 FATAL。
+
+**待用户验证**：开启数字健康 → 授权使用情况访问 → 应用类别里新建「常用应用」（动态规则）→ 桌面出现类别行。

@@ -80,14 +80,14 @@ internal fun ProductivitySettings(
             item {
                 SettingsActionItem(
                     stringResource(R.string.settings_clock), clockAppSummary(uiState),
-                    0, 9, "settings_clock",
+                    0, 10, "settings_clock",
                     leading = { LauncherIcon(LauncherSymbol.Clock) },
                 ) { navigate(SettingsPage.Clock) }
             }
             item {
                 SettingsActionItem(
                     stringResource(R.string.settings_calendar_agenda), stringResource(R.string.settings_calendar_agenda_summary),
-                    1, 9, "calendar_agenda",
+                    1, 10, "calendar_agenda",
                     leading = { LauncherIcon(LauncherSymbol.Calendar) },
                 ) { navigate(SettingsPage.Calendar) }
             }
@@ -95,24 +95,24 @@ internal fun ProductivitySettings(
                 SettingsActionItem(
                     stringResource(R.string.settings_weather),
                     stringResource(if (settings.weatherEnabled) R.string.weather_settings_enabled_summary else R.string.weather_settings_disabled_summary),
-                    2, 9, "settings_weather",
+                    2, 10, "settings_weather",
                     leading = { LauncherIcon(LauncherSymbol.Weather) },
                 ) { navigate(SettingsPage.Weather) }
             }
             item {
                 SettingsActionItem(
                     stringResource(R.string.settings_media_player), stringResource(R.string.media_player_summary),
-                    3, 9, "settings_media_player",
+                    3, 10, "settings_media_player",
                     leading = { LauncherIcon(LauncherSymbol.Music) },
                 ) { navigate(SettingsPage.MediaPlayer) }
             }
             item {
                 SettingsActionItem(stringResource(R.string.settings_search), stringResource(R.string.search_settings_summary),
-                    4, 9, "settings_open_search", leading = { LauncherIcon(LauncherSymbol.Search) }) { navigate(SettingsPage.Search) }
+                    4, 10, "settings_open_search", leading = { LauncherIcon(LauncherSymbol.Search) }) { navigate(SettingsPage.Search) }
             }
             item {
                 SettingsActionItem(stringResource(R.string.settings_grace_button), null,
-                    5, 9, "settings_grace_button", leading = {
+                    5, 10, "settings_grace_button", leading = {
                         // Render the artwork at 20dp inside the 24dp slot,
                         // leaving 2dp above and below the logo.
                         Icon(painterResource(R.drawable.ic_grace_solid), contentDescription = null,
@@ -120,17 +120,27 @@ internal fun ProductivitySettings(
                     }) { navigate(SettingsPage.GraceButton) }
             }
             item {
-                SettingsActionItem(stringResource(R.string.shortcuts_folders_title), null, 6, 9, "settings_shortcuts_folders",
+                SettingsActionItem(stringResource(R.string.shortcuts_folders_title), null, 6, 10, "settings_shortcuts_folders",
                     leading = { LauncherIcon(LauncherSymbol.Outbound) }) { navigate(SettingsPage.ShortcutsFolders) }
             }
             item {
-                SettingsActionItem(stringResource(R.string.widget_add), null, 7, 9, "settings_add_widget",
+                SettingsActionItem(stringResource(R.string.widget_add), null, 7, 10, "settings_add_widget",
                     leading = { LauncherIcon(LauncherSymbol.Widgets) }, onClick = actions.addWidget)
             }
             // 上游 1.2.2（P9b）：应用类别（按条件决定应用出现在桌面还是抽屉）
             item {
-                SettingsActionItem(stringResource(R.string.app_categories_title), null, 8, 9, "settings_app_categories",
+                SettingsActionItem(stringResource(R.string.app_categories_title), null, 8, 10, "settings_app_categories",
                     leading = { LauncherIcon(LauncherSymbol.Apps) }) { navigate(SettingsPage.AppCategories) }
+            }
+            // 上游 1.2.3：数字健康（应用使用时长，「常用应用」类别与行尾时长标签的数据源）
+            item {
+                SettingsActionItem(stringResource(R.string.digital_wellbeing), null, 9, 10, "settings_digital_wellbeing",
+                    leading = { LauncherIcon(LauncherSymbol.History2) }) { navigate(SettingsPage.DigitalWellbeing) }
+            }
+            // 上游 1.2.3：数字健康（应用使用时长，「常用应用」类别与行尾时长标签的数据源）
+            item {
+                SettingsActionItem(stringResource(R.string.digital_wellbeing), null, 9, 10, "settings_digital_wellbeing",
+                    leading = { LauncherIcon(LauncherSymbol.History2) }) { navigate(SettingsPage.DigitalWellbeing) }
             }
             item {
                 Spacer(Modifier.height(12.dp))

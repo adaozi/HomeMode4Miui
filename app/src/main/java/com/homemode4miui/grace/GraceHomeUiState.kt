@@ -83,6 +83,8 @@ data class GraceHomeUiState(
     // 上游同步 v1.1.8 S8a：工作资料数据面（仅 managed profile；MIUI 双开不受影响）
     val workProfiles: List<com.galaxyrio.gracelauncher.data.WorkProfile> = emptyList(),
     val workProfileApps: List<LauncherApp> = emptyList(),
+    /** 上游 1.2.3：应用使用时长（数字健康开启且已授权时由 UsageRepository 刷新）。 */
+    val usage: com.galaxyrio.gracelauncher.data.UsageSnapshot = com.galaxyrio.gracelauncher.data.UsageSnapshot(),
     // 上游同步 v1.1.8 S8b：弹层项（per ownerKey；openFirstItem 弹层版消费）
     val popups: Map<String, List<PopupItem>> = emptyMap(),
     // 上游同步 v1.1.8 S8b：图标设计器产出（GraceButton artwork/design 消费）

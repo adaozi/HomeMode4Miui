@@ -70,6 +70,8 @@ object GraceSettingsBridge {
         // 收藏序在宿主 SP（FavoritesStore），模块进程无写权 → 只上行 key，宿主 toggle
         // 后由 handle 尾部统一重发快照（模块侧靠快照收敛，不做本地猜测）。
         const val TOGGLE_FAVORITE = "settings_toggle_favorite"   // EXTRA_ARG1 = LauncherApp.key
+        // UI 动作命令：数字健康「立即刷新」→ 宿主桌面重算常用应用排名（无参数、不回带数据）
+        const val REFRESH_USAGE = "settings_refresh_usage"
         const val DELETE_ICON_DESIGNS = "settings_del_icons"     // EXTRA_JSON = [key..]
         const val REMEMBER_SHORTCUT = "settings_remember_shortcut" // EXTRA_JSON = shortcut 字段
         // 审计修缮（2026-10-16）：删除 REORDER_FAVORITES / CATEGORIZE 常量 —— 发送端
