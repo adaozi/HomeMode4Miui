@@ -1399,3 +1399,27 @@ shown=2 [music:1, 6ef0e849:2]
 
 **诊断日志保留**（`categoryRows: headphones=… cats=… shown=…`、`applyDelta result: appCategories=…`），
 后续类别/通知类问题可直接看这两行。
+
+### 修复：类别行布局对齐上游（v2.9.184 / versionCode 200，2026-11-16）
+
+用户实测："音乐类别里面软件图标和其他的图标设计都不一样"、"布局要和上游对齐"。
+
+**根因**：`CategoryRowBlock` 是自研渲染（标题行 + 4 列图标网格 + 原始位图 `app.icon`），
+而上游 1.2.2 的类别行是**完全复用收藏行**：一个类别虽是一个可排序条目，但渲染成若干
+`LauncherAppRow`（上游注释：*"A category remains one sortable homepage item even though it
+renders several rows"*），每行的图标形状/缩放/名字/手势与收藏行同源。
+
+自绘 `Image(bitmap = app.icon)` 绕过了 `AppIcon`（图标形状适配、iconSize 缩放、单色/主题化、
+缺图标字母回退），所以类别行的图标跟收藏行"长得不一样"。
+
+**修复**：`CategoryRowBlock` 重写为最简形态 —— 无标题、无成员计数、不截断，
+成员逐个 `LauncherAppRow`（与收藏行同一个组件）。文件从 ~170 行降到 45 行。
+
+- [x] 删除自绘网格、`AppIcon` 直接调用（改用 `LauncherAppRow` 内部的 AppIcon）
+- [x] 删除标题行（类别图标 + 名称 + 成员数）、`+N` 折叠、`CATEGORY_VISIBLE_MEMBERS` 上限
+- [x] 验证：装机零 FATAL；`categoryRows: ... shown=1 [music:1]` 正常出图。
+
+**仍是模块与上游的结构差异**（不影响视觉）：
+上游类别内联在 `HomeScreen` 的 `entries` 渲染里（与收藏同一 LazyColumn 序列）；
+模块因 HomeScreen 仍是「区块 + 收藏」两段式，用 `blockOrder` 的 `"category:<id>"` 分支调用本组件。
+行级视觉已一致，差别只在"类别作为可排序条目的实现位置"。
