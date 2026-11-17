@@ -96,7 +96,9 @@ internal enum class SettingsPage {
     // 上游 1.2.2：字体颜色集中管理页（Fonts 页入口）
     FontColors,
     // 上游 1.2.2（P9b）：应用类别列表 + 类别编辑器
-    AppCategories, CategoryEditor, DigitalWellbeing,
+    AppCategories, CategoryEditor,
+    // 上游 1.2.3：数字健康（使用时长 / 常用应用类别前置开关）
+    DigitalWellbeing,
 }
 
 /** Navigation owns each page's saved state and seekable predictive-back transition. */
@@ -311,6 +313,8 @@ fun LauncherSettingsScreen(
                     SettingsPage.DigitalWellbeing -> DigitalWellbeingSettingsScreen(uiState, actions, back)
                     SettingsPage.AppCategories -> AppCategoriesSettings(uiState, actions, back,
                         onEdit = { id -> if (isCurrent()) navController.navigate("CategoryEditor/${Uri.encode(id)}") })
+                    SettingsPage.DigitalWellbeing -> DigitalWellbeingSettingsScreen(uiState, actions, back)
+                    SettingsPage.DigitalWellbeing -> DigitalWellbeingSettingsScreen(uiState, actions, back)
                     SettingsPage.CategoryEditor -> AppCategoryEditorSettings(
                         entry.arguments?.getString("categoryId")?.takeIf { it.isNotEmpty() }, uiState, actions, back)
                     SettingsPage.ListAppearance -> ListAppearanceSettings(uiState, actions, back) { }

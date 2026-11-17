@@ -1,8 +1,5 @@
 package com.galaxyrio.gracelauncher.ui.settings
 
-/* 模块差异：函数改名为 DigitalWellbeingSettingsScreen —— 原名与 data.DigitalWellbeingSettings
- * 类同名，跨文件调用时 `DigitalWellbeingSettings(...)` 会被解析成类构造而不是 Composable。 */
-
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable

@@ -1453,3 +1453,29 @@ renders several rows"*），每行的图标形状/缩放/名字/手势与收藏�
 - [x] 验证：`assembleRelease` 通过；装机零 FATAL。
 
 **待用户验证**：开启数字健康 → 授权使用情况访问 → 应用类别里新建「常用应用」（动态规则）→ 桌面出现类别行。
+
+### P9d 数字健康页（v2.9.185-digital-wellbeing / versionCode 201，2026-11-17）
+
+用户反馈："使用情况权限系统桌面原本就有的" —— 确认无误，同时定位到真正的缺口。
+
+**澄清**：模块代码运行在**宿主进程**（`com.miui.home`），`UsageStatsManager` 用的是宿主的
+`PACKAGE_USAGE_STATS` 授权，模块 manifest 不需要声明（现在也确实没有）。所以权限不是障碍。
+
+**真正的缺口**：上游在取使用时长之前还有一个**隐私开关** `settings.digitalWellbeing.enabled`
+（`DigitalWellbeingSettings.enabled` 默认 `false`），而 `GraceHomeViewModel.refreshUsage()`
+的判定是 `if (!settings.enabled || !access) return` —— 开关没开就只记 `hasAccess`、不取数据。
+这个开关所在的设置页此前**没有移植**，用户无处开启 → 「常用应用」类别恒空。
+
+- [x] 移植 `ui/settings/DigitalWellbeingSettings.kt`（168 行，上游 1.2.3）：
+  启用开关 / 显示使用时长 / 按时长排序 / 显示粒度（日/周/月）/ 刷新频率 / 隐藏零值。
+- [x] 路由 `SettingsPage.DigitalWellbeing`（该枚举项本仓早已存在，只是页面实现缺失 ——
+  补的时候一次插入撞了重复声明，已去重）；
+  入口加在生产力设置第 10 项（原 9 项 count 同步改 10）。
+- [x] 文案 `digital_wellbeing`（中英）。
+- [x] 顺带清理：`ProductivitySettings` 里因脚本重复执行留下的 3 个多余「数字健康」入口。
+- [x] 验证：装机零 FATAL；日志 `categoryRows: headphones=false … shown=0`
+  （耳机断开 → 音乐类别按条件不显示，行为正确）。
+
+**链路（开启开关后即生效）**：
+设置 → 数字健康 → 启用 → `refreshUsage()` 取 `UsageRepository.refresh(...)` →
+`usage.openCounts` → `categoryItems(FrequentlyOpened)` → 桌面「常用应用」类别行。

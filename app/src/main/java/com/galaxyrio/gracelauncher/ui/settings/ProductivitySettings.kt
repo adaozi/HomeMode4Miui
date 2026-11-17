@@ -132,15 +132,10 @@ internal fun ProductivitySettings(
                 SettingsActionItem(stringResource(R.string.app_categories_title), null, 8, 10, "settings_app_categories",
                     leading = { LauncherIcon(LauncherSymbol.Apps) }) { navigate(SettingsPage.AppCategories) }
             }
-            // 上游 1.2.3：数字健康（应用使用时长，「常用应用」类别与行尾时长标签的数据源）
+            // 上游 1.2.3：数字健康（「常用应用」类别的前置开关；宿主本身已有使用情况权限）
             item {
                 SettingsActionItem(stringResource(R.string.digital_wellbeing), null, 9, 10, "settings_digital_wellbeing",
-                    leading = { LauncherIcon(LauncherSymbol.History2) }) { navigate(SettingsPage.DigitalWellbeing) }
-            }
-            // 上游 1.2.3：数字健康（应用使用时长，「常用应用」类别与行尾时长标签的数据源）
-            item {
-                SettingsActionItem(stringResource(R.string.digital_wellbeing), null, 9, 10, "settings_digital_wellbeing",
-                    leading = { LauncherIcon(LauncherSymbol.History2) }) { navigate(SettingsPage.DigitalWellbeing) }
+                    leading = { LauncherIcon(LauncherSymbol.Hourglass) }) { navigate(SettingsPage.DigitalWellbeing) }
             }
             item {
                 Spacer(Modifier.height(12.dp))
