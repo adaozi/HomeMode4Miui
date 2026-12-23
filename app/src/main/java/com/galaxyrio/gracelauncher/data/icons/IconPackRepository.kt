@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -16,6 +17,7 @@ import android.graphics.RectF
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.SystemClock
 import android.util.LruCache
 import android.util.Xml
 import androidx.compose.ui.graphics.ImageBitmap
@@ -36,11 +38,59 @@ import kotlinx.coroutines.withContext
 data class IconPackInfo(val packageName: String, val label: String, val icon: ImageBitmap?)
 enum class IconPackStatus { System, Ready, Unavailable }
 
-class IconPackRepository(private val context: Context) {
-    private val pm = context.packageManager
+class IconPackRepository(context: Context) {
+    // 上游同步 v1.2.4：编辑器用 LocalContext（Activity）构造，这里必须收敛到
+    // applicationContext，否则缓存的 Resources/回调会把 Activity 泄漏在宿主进程里。
+    //
+    // P0 回归修复（2026-12-08 装机实锤）：宿主进程 com.miui.home 里
+    // createPackageContext(CONTEXT_IGNORE_SECURITY) 得到的跨包 Context（AppsLoader 的
+    // moduleResourceContext / GraceHomeRoot 覆盖后的 LocalContext）其 applicationContext
+    // 恒为 null —— 原写法 `context.applicationContext.packageManager` 直接 NPE，
+    // 桌面 onHomeAttached 挂载失败并被持久化熔断降级为占位视图。
+    // 收敛意图保留（优先 applicationContext），仅在它为 null 时回落原 context
+    // （与 data/ClockFontStore.kt 同构）。
+    private val context: Context = runCatching { context.applicationContext }.getOrNull() ?: context
+    private val pm = this.context.packageManager
+    private val stateLock = Any()
     private val cacheMutex = Mutex()
-    private val cachedPacks = object : LinkedHashMap<String, Pair<String, LoadedIconPack>>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, LoadedIconPack>>?): Boolean = size > 12
+    private data class PackEntry(val pack: LoadedIconPack?, val version: String, val expiresAt: Long)
+    private var configuration = IconResourceConfiguration.read(this.context)
+    private var revision = 0L
+    private val cachedPacks = object : LinkedHashMap<String, PackEntry>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PackEntry>?): Boolean = size > 12
+    }
+
+    /** Drop cached packs so a reinstall/update or a due failure retry is picked up (G5). */
+    fun invalidate(packageNames: Collection<String>? = null) = synchronized(stateLock) {
+        revision++
+        if (packageNames == null) cachedPacks.clear() else packageNames.forEach(cachedPacks::remove)
+    }
+
+    /** Includes explicit per-item packs, which need not appear in the enabled-pack list. */
+    fun consumeDueRetries(): Boolean = synchronized(stateLock) {
+        refreshConfiguration()
+        val now = SystemClock.elapsedRealtime()
+        val expired = cachedPacks.filterValues { it.pack == null && now >= it.expiresAt }.keys.toList()
+        if (expired.isEmpty()) return@synchronized false
+        expired.forEach(cachedPacks::remove)
+        revision++
+        true
+    }
+
+    /** Rendered catalog snapshots must not bypass a pack update or a due failure retry. */
+    fun cacheRevision(): Long = synchronized(stateLock) {
+        refreshConfiguration()
+        revision
+    }
+
+    /** Called under stateLock; ordinary Activity recreation must retain resource caches. */
+    private fun refreshConfiguration() {
+        val current = IconResourceConfiguration.read(context)
+        if (configuration != current) {
+            configuration = current
+            revision++
+            cachedPacks.clear()
+        }
     }
 
     suspend fun iconNames(packageName: String): List<String> = withContext(Dispatchers.IO) {
@@ -99,20 +149,35 @@ class IconPackRepository(private val context: Context) {
     internal suspend fun load(packageName: String?): LoadedIconPack? = withContext(Dispatchers.IO) {
         if (packageName == null) return@withContext null
         cacheMutex.withLock {
-            safely {
+            // 上游同步 v1.2.4：加载失败不再被永久缓存 —— 15s 后允许重试（G5 降级不空白）。
+            // 模块保留：包版本（lastUpdateTime/longVersionCode）仍进缓存键，装了新版图标包
+            // 立即失效（上游靠 LauncherApps.Callback，模块宿主侧未注册该回调）。
+            val version = safely {
                 val info = pm.getPackageInfo(packageName, 0)
-                val config = context.resources.configuration
-                val key = "$packageName:${info.lastUpdateTime}:${info.longVersionCode}:${config.densityDpi}:${config.uiMode}:${config.locales}"
-                cachedPacks[packageName]?.takeIf { it.first == key }?.let { return@safely it.second }
+                "${info.lastUpdateTime}:${info.longVersionCode}"
+            }.orEmpty()
+            val request = synchronized(stateLock) {
+                refreshConfiguration()
+                cachedPacks[packageName]?.takeIf { it.version == version && SystemClock.elapsedRealtime() < it.expiresAt }
+                    ?.let { return@withLock it.pack }
+                revision
+            }
+            val loaded = safely {
                 val resources = pm.getResourcesForApplication(packageName)
                 val coroutine = currentCoroutineContext()
                 val definition = readDefinition(resources, packageName) { coroutine.ensureActive() }
                     ?: return@safely null
                 val themed = pm.queryIntentActivities(Intent(ThemedIconAction).setPackage(packageName), 0).isNotEmpty()
-                LoadedIconPack(packageName, resources, definition, themed).also {
-                    cachedPacks[packageName] = key to it
+                LoadedIconPack(packageName, resources, definition, themed)
+            }
+            synchronized(stateLock) {
+                refreshConfiguration()
+                if (revision == request) {
+                    cachedPacks[packageName] = PackEntry(loaded, version,
+                        if (loaded != null) Long.MAX_VALUE else SystemClock.elapsedRealtime() + RetryDelayMillis)
                 }
             }
+            loaded
         }
     }
 
@@ -143,7 +208,26 @@ class IconPackRepository(private val context: Context) {
         "com.teslacoilsw.launcher.THEME", "com.anddoes.launcher.THEME", "com.fede.launcher.THEME_ICONPACK",
     ).map { Intent(Intent.ACTION_MAIN).addCategory(it) }
 
-    companion object { private const val ThemedIconAction = "app.lawnchair.icons.THEMED_ICON" }
+    companion object {
+        private const val ThemedIconAction = "app.lawnchair.icons.THEMED_ICON"
+        private const val RetryDelayMillis = 15_000L
+        @Volatile private var instance: IconPackRepository? = null
+        // P0 回归修复：不可再传 context.applicationContext —— 跨包 Context 上它为 null，
+        // 传给非空形参会直接抛 NPE；收敛统一交给构造函数（优先 applicationContext，null 回落）。
+        fun get(context: Context): IconPackRepository = instance ?: synchronized(this) {
+            instance ?: IconPackRepository(context).also { instance = it }
+        }
+    }
+}
+
+/** Resource choices relevant to icon artwork, without window/orientation churn. */
+internal data class IconResourceConfiguration(val density: Int, val nightMode: Int, val locales: String) {
+    companion object {
+        fun read(context: Context): IconResourceConfiguration = context.resources.configuration.let {
+            IconResourceConfiguration(it.densityDpi, it.uiMode and Configuration.UI_MODE_NIGHT_MASK,
+                it.locales.toLanguageTags())
+        }
+    }
 }
 
 internal data class PackIcon(val bitmap: ImageBitmap, val monochrome: ImageBitmap? = null, val monochromeScale: Float = 1.4f)
@@ -155,7 +239,11 @@ internal class LoadedIconPack(
     internal val definition: IconPackDefinition,
     private val themed: Boolean,
 ) {
+    /** Identity for render-cache signatures; never retains the pack's decoded bitmaps. */
+    internal val cacheKey = Any()
     private val bitmaps = LruCache<String, Bitmap>(96)
+
+    fun hasCalendarFor(component: ComponentName): Boolean = definition.hasCalendarFor(component.flattenToString())
 
     @Synchronized
     fun namedIcon(name: String): PackIcon? {

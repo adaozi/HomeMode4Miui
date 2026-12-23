@@ -214,7 +214,7 @@ internal fun DrawScope.drawClockGlyphs(drawing: ClockGlyphDrawing, color: Color,
     val canvas = drawContext.canvas.nativeCanvas
     // Only separated text needs an isolated layer, so CLEAR cannot erase the wallpaper.
     val layer = if (separate) {
-        canvas.saveLayer(-overflow, -overflow, size.width + overflow, size.height + overflow, null)
+        canvas.saveLayer(-overflow, -overflow, drawing.bounds.width() + overflow, drawing.bounds.height() + overflow, null)
     } else canvas.save()
     try {
         drawing.glyphs.forEach { glyph ->

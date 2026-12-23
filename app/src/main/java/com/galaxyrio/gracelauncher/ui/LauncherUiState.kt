@@ -50,6 +50,7 @@ import com.galaxyrio.gracelauncher.data.PrivateSpaceFolderKey
 import com.galaxyrio.gracelauncher.data.WorkProfileFolderKey
 import com.galaxyrio.gracelauncher.data.HomeContentKey
 import com.galaxyrio.gracelauncher.data.FavoritesCategoryId
+import androidx.compose.runtime.compositionLocalOf
 
 enum class ScheduleStatus {
     PermissionRequired,
@@ -57,6 +58,22 @@ enum class ScheduleStatus {
     Ready,
     Error,
 }
+
+/**
+ * 上游 ScreenPositionEffect 适配：本模块无 LauncherScreen 分页，桌面"位置"= LazyColumn 锚点。
+ * 与上游 rememberScreenPosition 语义一致：true 恢复上次位置，false 恒回第一页。
+ */
+data class HomeScrollPosition(val index: Int, val offset: Int)
+
+/** 宿主进程 SP 持久化通道；null = 无存储（预览/降级场景，仅内存保持）。契约 M7：宿主零崩溃。 */
+interface HomeScrollPositionStore {
+    fun read(): HomeScrollPosition?
+    fun write(position: HomeScrollPosition)
+}
+
+/** rememberScreenPosition 由宿主根组件从 GraceHomeSettings 下发，避免桌面 UI 直接引用宿主包。 */
+val LocalRememberScreenPosition = compositionLocalOf { false }
+val LocalHomeScrollPositionStore = compositionLocalOf<HomeScrollPositionStore?> { null }
 
 /** 上游 1.2.2：最近安装（类别 dynamic rule + 最近安装文件夹共用）。 */
 private fun recentInstallations(apps: List<LauncherApp>): List<LauncherApp> = apps.asSequence()
@@ -84,6 +101,8 @@ data class LauncherUiState(
     val isLoadingSettings: Boolean = false,
     val settingsLoadFailed: Boolean = false,
     val settingsSaveFailed: Boolean = false,
+    /** 上游 1.3.1 契约补齐（D1）：备份/恢复进行中（设置页禁用按钮）。模块暂无填充方，恒 false。 */
+    val backupInProgress: Boolean = false,
     val iconPacks: List<IconPackInfo> = emptyList(),
     val isLoadingIconPacks: Boolean = false,
     val iconPacksLoadFailed: Boolean = false,
@@ -106,6 +125,8 @@ data class LauncherUiState(
     val workProfiles: List<com.galaxyrio.gracelauncher.data.WorkProfile> = emptyList(),
     val workProfileApps: List<LauncherApp> = emptyList(),
     val shownShortcutKeys: Set<String> = emptySet(),
+    /** 上游 1.3.1 契约补齐（D1）：saved_shortcuts 表的全量 key 集合（弹层判"是否已保存"用）。 */
+    val savedShortcutKeys: Set<String> = emptySet(),
     // ---- 上游 1.2.4 契约补齐（P11a，纯新增；P11b 起被 HomeScreen 等上游 Composable 消费）----
     /** 上游 1.2.3：可选日历源（多日历选择页）。 */
     val calendarSources: List<CalendarSource> = emptyList(),
@@ -127,12 +148,49 @@ data class LauncherUiState(
     val folderHiddenAppKeys: Set<String> get() = com.galaxyrio.gracelauncher.data.hiddenAppsFromFolders(folders)
     val effectiveHiddenAppKeys: Set<String> get() = hiddenAppKeys + folderHiddenAppKeys
 
-    // 上游同步 v1.1.8（LauncherViewModel.notificationsFor 逐字语义，落到本仓 UiState）：
-    // 通知预览按 ShortcutsFoldersSettings 的静默/普通显示策略过滤；快捷方式/文件夹/
-    // 其他 profile 行不显示预览。
-    fun notificationsFor(app: LauncherApp, expanded: Boolean): List<AppNotification> =
+    // ---- 上游 1.3.1 契约收口（D1）：通知面逐字移植（LauncherViewModel.kt:250-291）----
+    fun ownNotificationsFor(app: LauncherApp, expanded: Boolean, includeHidden: Boolean = false): List<AppNotification> =
         if (app.shortcut != null || app.user != null || app.folderId != null) emptyList()
-        else notifications[app.packageName].orEmpty().filter { settings.shortcutsFolders.showsNotification(it.silent, expanded) }
+        else notifications[app.packageName].orEmpty().filter {
+            includeHidden || settings.shortcutsFolders.showsNotification(it.silent, expanded)
+        }
+
+    /** An outer row previews its own notifications and those of the apps shown inside it. */
+    fun notificationsFor(app: LauncherApp, expanded: Boolean, includeHidden: Boolean = false): List<AppNotification> {
+        if (app.shortcut != null || app.user != null || notifications.isEmpty()) return emptyList()
+        return buildList {
+            addAll(ownNotificationsFor(app, expanded, includeHidden))
+            // Use the same contents/privacy filtering as the panel. Shortcuts and widget
+            // providers do not stand for app rows; nested pop-ups are not expanded here.
+            popupItems(app, emptyList()).filter { it.widget == null }.forEach { entry ->
+                findItem(entry.key)?.let { addAll(ownNotificationsFor(it, expanded, includeHidden)) }
+            }
+        }.distinctBy { it.key }.sortedByDescending { it.postedAt }
+    }
+
+    /** A folder row mixes apps, so each preview also names the app it came from. */
+    fun notificationPreviewsFor(app: LauncherApp): List<AppNotification> =
+        settings.shortcutsFolders.previewNotifications(notificationsFor(app, expanded = false)).let { previews ->
+            if (app.folderId == null) previews
+            else previews.map { it.copy(sourceLabel = sourceLabelFor(it.packageName)) }
+        }
+
+    private fun sourceLabelFor(packageName: String): String =
+        apps.firstOrNull { it.packageName == packageName && it.user == null && it.shortcut == null && it.folderId == null }
+            ?.label?.takeIf { it.isNotBlank() } ?: packageName
+
+    /** Resolve the exact first configured item, without skipping an unavailable item. */
+    fun firstPopupApp(owner: LauncherApp, defaults: List<LauncherApp>): LauncherApp? {
+        val first = popupItems(owner, defaults).firstOrNull() ?: return null
+        val widget = first.widget
+        if (widget != null) {
+            val packageName = widget.widgetProvider?.let(android.content.ComponentName::unflattenFromString)?.packageName ?: return null
+            // Hosted widgets currently belong to the personal profile. Never launch a
+            // same-package work/private app or a saved shortcut in its place.
+            return apps.firstOrNull { it.packageName == packageName && it.user == null && it.shortcut == null && it.folderId == null }
+        }
+        return findItem(first.key) ?: defaults.firstOrNull { it.key == first.key }
+    }
 
     /** 上游同步 v1.1.8 S8b：工作资料文件夹载体（work 面）。 */
     val workFolder: LauncherFolder?
@@ -168,7 +226,12 @@ data class LauncherUiState(
         .distinctBy(LauncherApp::packageName).take(8).toList()
 
     // 审计修缮（2026-10-16）：删除 recentlyInstalledFolder() —— 全仓零调用
-    // （popupItems 只引用 RecentlyInstalledFolderId 常量；AppListModel 头注同登记）。
+    // P5b（2026-12-07，User 拍板回填）：AppDetailsSheet（上游 LauncherSheets.kt:263/301）
+    // 与 CategoryAppsSheet 落地后重新有真实消费点，故按上游 LauncherViewModel.kt:213 逐字补回。
+    fun recentlyInstalledFolder(name: String) = LauncherFolder(
+        RecentlyInstalledFolderId, settings.listAppearance.recentlyInstalledName ?: name,
+        recentlyInstalledApps.map(LauncherApp::key), FolderPlacement.AppList,
+    )
 
     // ---- 上游 1.2.4 契约补齐（P11a）：派生 getter ----
     // Locking/pausing a profile does not remove its pinned folder; only its contents are protected.
@@ -239,8 +302,8 @@ data class LauncherUiState(
     }
 
     /** 首页最终内容：类别按条件展开后的条目序列（HomeScreen 的唯一内容来源）。 */
-    internal fun visibleHomeContent(headphones: Boolean, minuteOfDay: Int) =
-        com.galaxyrio.gracelauncher.data.expandHomeCategories(homeItems, appCategories, headphones, minuteOfDay,
+    internal fun visibleHomeContent(headphones: Boolean, minuteOfDay: Int, dayOfWeek: java.time.DayOfWeek) =
+        com.galaxyrio.gracelauncher.data.expandHomeCategories(homeItems, appCategories, headphones, minuteOfDay, dayOfWeek,
             categoryItems = ::categoryItems) { key ->
             findItem(key)?.let { !it.isPrivateSpace || (settings.privateSpace.exposesApps && privateContentVisible) } == true
         }

@@ -101,7 +101,8 @@ internal fun WeatherSettings(uiState: LauncherUiState, actions: LauncherActions,
             }
             if (settings.weatherEnabled) {
                 when (status) {
-                    // 小米天气为系统预装，NotInstalled 实际不可达；无安装入口（固化行为）
+                    // 小米天气被精简/停用时 provider 返回 NotInstalled（MiuiWeatherRepository:108/113）：
+                    // 只出状态文案，不给安装入口 —— 上游 installBreezyWeather 已随外部数据源移除
                     WeatherStatus.NotInstalled -> Unit
                     WeatherStatus.PermissionRequired -> item {
                         SettingsActionItem(

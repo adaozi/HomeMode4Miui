@@ -10,6 +10,7 @@
 package com.galaxyrio.gracelauncher.data.licenses
 
 import android.content.Context
+import java.net.URI
 
 internal data class LicenseLink(val name: String, val url: String?)
 
@@ -80,3 +81,25 @@ internal class LicensesRepository(context: Context) {
         ).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 }
+
+/*
+ * 上游 v1.2.4（P13）符号补齐 —— 逐字移植自 GraceLauncher-src data/licenses/LicensesRepository.kt。
+ * 上游用 aboutlibraries 生成清单时，这两个函数负责把清单里的 website / license.url /
+ * spdxId 收敛成可安全外跳的 http(s) 链接；本仓改静态清单后仍保留同一套 URL 校验，
+ * 消费方 ui/settings/LicenseSettings.kt 的两个外跳入口。
+ */
+
+internal fun String?.toWebUrlOrNull(): String? {
+    val value = this?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val uri = runCatching { URI(value) }.getOrNull() ?: return null
+    return value.takeIf {
+        (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) && !uri.host.isNullOrBlank()
+    }
+}
+
+internal fun String?.toSpdxLicenseUrlOrNull(): String? {
+    val id = this?.trim()?.takeIf(SpdxIdPattern::matches) ?: return null
+    return "https://spdx.org/licenses/$id.html"
+}
+
+private val SpdxIdPattern = Regex("[A-Za-z0-9][A-Za-z0-9.+-]*")

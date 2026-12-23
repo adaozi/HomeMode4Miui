@@ -27,8 +27,10 @@
  */
 package com.homemode4miui.grace
 
+import android.app.Activity
 import android.app.Application
 import android.appwidget.AppWidgetProviderInfo
+import android.content.pm.ActivityInfo
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -37,8 +39,8 @@ import android.net.Uri
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Process
-import android.provider.AlarmClock
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
@@ -58,9 +60,16 @@ import com.galaxyrio.gracelauncher.data.ShortcutResult
 import com.galaxyrio.gracelauncher.data.media.MediaCommand
 import com.galaxyrio.gracelauncher.data.media.MediaSessionRepository
 import com.galaxyrio.gracelauncher.data.media.NowPlaying
-import com.galaxyrio.gracelauncher.data.notifications.AppNotification
+import com.galaxyrio.gracelauncher.data.tasks.TaskCompletionResult
+import com.galaxyrio.gracelauncher.data.tasks.TaskItem
+import com.galaxyrio.gracelauncher.data.tasks.TasksPreferences
+import com.galaxyrio.gracelauncher.data.tasks.TasksRepository
+import com.galaxyrio.gracelauncher.data.tasks.TasksState
 import com.galaxyrio.gracelauncher.data.weather.WeatherState
 import com.galaxyrio.gracelauncher.data.weather.WeatherStatus
+import com.galaxyrio.gracelauncher.platform.ClockLaunchResult
+import com.galaxyrio.gracelauncher.platform.ClockLauncher
+import com.homemode4miui.R
 import com.homemode4miui.bridge.GraceBridge
 import com.homemode4miui.bridge.GraceSettingsBridge
 import com.homemode4miui.util.ModLog
@@ -134,6 +143,42 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
     ))
     val uiState = _uiState.asStateFlow()
 
+    private var rotationJob: Job? = null
+
+    /**
+     * 屏幕旋转消费端接线：设置值 → 宿主 Launcher Activity.requestedOrientation。
+     *
+     * 写入侧两处开关（LabSettings / ScreenSettings）写同一个 allowScreenRotation
+     * → Room → 桥 → 本进程 SettingsSync 观察流 → _uiState.settings（契约 §2 五落点已齐）。
+     * true = SCREEN_ORIENTATION_UNSPECIFIED（跟随系统）；false = SCREEN_ORIENTATION_PORTRAIT。
+     * MIUI 宿主可能拒绝第三方改 orientation（契约 G7 宿主能力限制）：每次调用全
+     * runCatching + ModLog，失败只记日志、绝不带崩宿主（契约 M7）。
+     */
+    fun bindScreenRotation(activity: Activity) {
+        rotationJob?.cancel()
+        rotationJob = viewModelScope.launch {
+            _uiState.map { it.settings.allowScreenRotation }.distinctUntilChanged().collect { allowed ->
+                applyScreenRotation(activity, allowed)
+            }
+        }
+    }
+
+    /** onHomeAttached 复用路径补一次（宿主可能自行复位 orientation），幂等。 */
+    fun applyScreenRotation(activity: Activity) =
+        applyScreenRotation(activity, _uiState.value.settings.allowScreenRotation)
+
+    private fun applyScreenRotation(activity: Activity, allowed: Boolean) {
+        runCatching {
+            if (activity.isFinishing || activity.isDestroyed) return@runCatching
+            val requested = if (allowed) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            if (activity.requestedOrientation != requested) {
+                activity.requestedOrientation = requested
+                ModLog.i("GraceHomeViewModel screenRotation -> $requested (allow=$allowed)")
+            }
+        }.onFailure { ModLog.e("GraceHomeViewModel applyScreenRotation failed", it) }
+    }
+
     /** 日程域（2026-11-15 拆分第 2 步）：events / scheduleStatus 与日历失效链的持有者。 */
     private val agenda = AgendaFeed(application, viewModelScope, _uiState)
 
@@ -150,6 +195,8 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
         favoritesStore = favoritesStore,
         onIconPacksChanged = { refreshApps() },
         installedIconPacks = { appRepository.iconPacks.installedPacks() },
+        // G-6：重命名 / 文件夹名变化 → 轻量重装饰（实现见 onDecorationInputsChanged）
+        onDecorationInputsChanged = ::onDecorationInputsChanged,
     )
 
     /** 天气域（拆分第 3 步）：weather 状态 + 小米天气 provider 直读引擎。 */
@@ -167,8 +214,8 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
         application = application,
         scope = viewModelScope,
         uiState = _uiState,
-        // 回前台顺带补读日程（后台期间日历可能被改）
-        onReturnedToForeground = { refreshAgenda() },
+        // 回前台顺带补读日程（后台期间日历可能被改）；Manual 模式由 AgendaFeed 内部抑制
+        onReturnedToForeground = { refreshAgendaOnHomeEntry() },
     )
 
     /** 部件域（拆分第 5 步）：picker 数据、增删/配置、homeLayout 编辑把手。 */
@@ -212,6 +259,8 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
         shortcutRepository = ShortcutRepository(application),
         decorate = { list -> appsLoader.decorate(list) },
         onFavoriteKeyOrphaned = { key -> settings.dropFavoriteKey(key) },
+        // G-13：pin 钩子落库 + 写收藏后自广播 → 刷新收藏序（实现见 onPinnedShortcutSaved）
+        onPinnedShortcutSaved = ::onPinnedShortcutSaved,
     )
 
     // ---- Route 访问面（转发到 WidgetSlot，保持 UI 零改动）----
@@ -263,6 +312,12 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
                 refreshUsage()
             }
         }
+        // 日历刷新频率（refreshMode）消费：模式切换 / 查询窗口变化都重算定时器。
+        // 上游 LauncherViewModel.updateCalendarRefreshPolicy 同构；StateFlow 首次收集即应用当前值。
+        viewModelScope.launch {
+            _uiState.map { Triple(it.settings.calendarAgenda, it.settings.calendar.refreshMode, it.settings.calendar.query) }
+                .distinctUntilChanged().collect { agenda.updateRefreshPolicy() }
+        }
         // 设置域（拆分第 7 步）：启动 settings / hidden_apps / folders 三条 Room 观察流
         settings.start()
         // 快捷方式域（拆分第 6 步）：启动 saved_shortcuts 流跟随 + 注册系统 shortcut 回调
@@ -278,6 +333,14 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
             refreshMediaAccess()
         }
         refreshAgenda()
+        // G-1（2026-12-20）：Tasks.org 策略同步 —— 宿主 Room 设置（calendar.tasksOrg）为准，
+        // 变化（含模块设置页经桥落库后的回流 / 首读）即下发模块 TasksBridge；模块进程持有
+        // READ/WRITE_TASKS 权限，宿主只投影状态（契约 G1/G2）。仅策略字段变化才发命令。
+        viewModelScope.launch {
+            _uiState.map { it.settings.calendar.tasksOrg }.distinctUntilChanged().collect { preferences ->
+                bridge.syncTasksPolicy(preferences)
+            }
+        }
         // B6.2：天气首装载已由 init 的 weatherHostEngine.refresh("mount") 承接
         // （本进程直读 provider，不再向模块进程请求）
     }
@@ -387,11 +450,24 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
         save: Boolean,
     ) = widget.updatePopupWidget(ownerKey, layout, save)
 
-    /** 原版 clockAppKey == null 的默认语义：Android 标准 SHOW_ALARMS。 */
-    fun openClock(): Boolean = runCatching {
+    /**
+     * 打开时钟：优先用户在设置页选定的自定义时钟应用（clockAppKey，5 落点齐全），
+     * 未设置 / 组件串无法解析 / 应用已卸载 / 无 handler 时回落系统闹钟
+     * （AlarmClock.ACTION_SHOW_ALARMS）。
+     *
+     * 审计修缮（CODE_AUDIT_2026-10-16 一-1）：此前无条件发 SHOW_ALARMS，设置页选完
+     * 自定义时钟应用落库成功但桌面点击仍打开系统闹钟 —— 「设置改了不生效」。
+     * 执行端走 P13 新建的 platform/ClockLauncher（内部全 catch，M7 宿主零崩溃）。
+     * G5：自定义应用失效必须降级到系统闹钟，不能「点了没反应」。
+     */
+    fun openClock(): Boolean {
         val context = getApplication<Application>()
-        context.startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.onFailure { ModLog.e("GraceHomeViewModel openClock failed", it) }.isSuccess
+        val appKey = _uiState.value.settings.clockAppKey?.takeIf { it.isNotBlank() }
+        if (appKey != null && ClockLauncher.open(context, appKey) == ClockLaunchResult.Opened) return true
+        // 回落：未设置 / 自定义应用已卸载或被禁（ActivityNotFoundException → NoHandler）
+        // / 其它失败（Failed）→ 标准 SHOW_ALARMS。
+        return ClockLauncher.open(context) == ClockLaunchResult.Opened
+    }
 
     // ---- 收藏 / 设置写通道 / 图标包（实现见 SettingsSync）----
 
@@ -409,6 +485,15 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** 引擎落库回调（设置行走 Room 观察流自动生效，这里补 SP 面收藏序）。 */
     private fun onSettingsMutated() = settings.onMutated()
+
+    /**
+     * G-6：重命名（SP renames）或文件夹名变化 → 只重跑内存列表装饰（应用 / 文件夹 /
+     * 快捷方式），不重新枚举应用；装载在途时让路（在途装载的 decorate 读最新输入）。
+     */
+    private fun onDecorationInputsChanged() = appsLoader.refreshDecorations()
+
+    /** G-13：pin 钩子（宿主进程）已写 saved_shortcuts + FavoritesStore → 刷新收藏序。 */
+    private fun onPinnedShortcutSaved() = settings.refreshFavoriteOrderAfterPin()
 
     fun updateSettings(transform: (GraceHomeSettings) -> GraceHomeSettings) = settings.update(transform)
 
@@ -478,6 +563,9 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun refreshAgenda() = agenda.refresh()
 
+    /** 回前台补读：AgendaFeed 按 refreshMode 裁决（Manual 不自动刷新）。 */
+    fun refreshAgendaOnHomeEntry() = agenda.refreshOnHomeEntry()
+
     /**
      * B6.2 权限降级：宿主 manifest 不可改、无法在宿主进程内弹 READ_CALENDAR 授权
      * ——"Connect calendar" 降级为打开系统日历应用（实现见 AgendaFeed）。
@@ -488,13 +576,126 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun onBridgeMedia(media: NowPlaying?, artChanged: Boolean) = bridge.onMedia(media, artChanged)
 
-    fun onBridgeNotifications(notifications: Map<String, List<AppNotification>>) =
-        bridge.onNotifications(notifications)
+    fun onBridgeNotifications(snapshot: com.homemode4miui.bridge.NotificationSnapshot) =
+        bridge.onNotifications(snapshot)
+
+    /** D8（G-4）：通知快照解码失败 → 显式 Error 状态（保留上一份快照，不清行）。 */
+    fun onBridgeNotificationError(error: Throwable? = null) = bridge.onNotificationError(error)
 
     /** 宿主桌面退后台 / 回前台（实现在 BridgeInbox：后台只滚动 pending，回前台一次性应用 + 700ms 宽限）。 */
     fun onHostPaused() = bridge.onHostPaused()
 
-    fun onHostResumed() = bridge.onHostResumed()
+    fun onHostResumed() {
+        bridge.onHostResumed()
+        // G-14：回桌面检查图标包失败重试是否到期（上游 refreshOnResume 同款，到期才重刷）
+        appsLoader.consumeDueIconPackRetries()
+    }
+
+    // ---- G-1（2026-12-20）：Tasks.org 任务链路 ----
+    // 读/观察/写 provider 全在模块 App 进程 TasksBridge（READ/WRITE_TASKS 权限所在，契约 G1）；
+    // 宿主只投影状态（tools/Agenda/时钟）并下发命令；直接 Intent 动作（打开任务/应用/详情页）
+    // 在宿主进程完成（无需特殊权限，全链 runCatching + Toast 降级，M7）。
+
+    /** 任务快照（模块进程 ACTION_TASKS 解码成功 → 合并窗口落 state）。 */
+    fun onBridgeTasks(state: TasksState) = bridge.onTasks(state)
+
+    /** 任务快照整包解码失败（G4/G5：保留上一份快照，状态置 Error）。 */
+    fun onBridgeTasksError(error: Throwable? = null) = bridge.onTasksError(error)
+
+    /** 任务完成回执（ACTION_TASK_RESULT：解锁勾选框 + 失败显式 Toast）。 */
+    fun onBridgeTaskResult(id: Long, result: TaskCompletionResult) = bridge.onTaskResult(id, result)
+
+    /** 下发任务策略（测试/特殊入口用；VM init 已观察设置流自动下发）。 */
+    fun syncTasksPolicy(preferences: TasksPreferences) = bridge.syncTasksPolicy(preferences)
+
+    /** 刷新任务（TasksSettings 重试 / TasksConnectionNotice Error 动作）：命令模块侧重读。 */
+    fun refreshTasks() = bridge.refreshTasks()
+
+    /** 完成任务（Agenda 勾选框）：前置校验 + 置灰 + 发 TASK_COMPLETE，写操作在模块进程。 */
+    fun completeTask(task: TaskItem) = bridge.completeTask(task)
+
+    /** 打开单条任务（上游 LauncherScreen.openTask 逐字语义 + NEW_TASK）：失败回落打开 Tasks.org。 */
+    fun openTask(task: TaskItem) {
+        val context = getApplication<Application>()
+        val opened = runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW)
+                .setDataAndType(TasksRepository.taskUri(task.id), "vnd.android.cursor.item/vnd.org.tasks.task")
+                .setPackage(TasksRepository.Package)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { ModLog.e("GraceHomeViewModel openTask failed id=${task.id}", it) }.isSuccess
+        if (!opened) launchTasksApp(newTask = false)
+    }
+
+    /** 新建任务（上游 LauncherScreen.newTask：Tasks.org static_new_task 同款导出 Activity）。 */
+    fun newTask() = launchTasksApp(newTask = true)
+
+    /** 打开 Tasks.org 首页（标准 launch intent）。 */
+    fun openTasks() = launchTasksApp(newTask = false)
+
+    /** 获取 Tasks.org（未安装/需更新时打开官网，上游 LauncherScreen.getTasks 同款）。 */
+    fun getTasks() {
+        val context = getApplication<Application>()
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://tasks.org"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            ModLog.e("GraceHomeViewModel getTasks failed", it)
+            toast(R.string.app_unavailable)
+        }
+    }
+
+    /**
+     * 任务读取/写入权限授权引导（G7）：READ_TASKS / WRITE_TASKS 是 Tasks.org 定义的自定义
+     * 权限，只有模块 App（com.homemode4miui）声明持有 —— 宿主进程无法弹权限框，
+     * 故跳【模块自身】应用详情页由用户在该页授予（与模块 SettingsViewModel 同一路径）。
+     */
+    fun requestTasksAccess() = openTasksAccessSettings()
+
+    fun openTasksAccessSettings() {
+        val context = getApplication<Application>()
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", GraceBridge.PACKAGE_MODULE, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            ModLog.e("GraceHomeViewModel openTasksAccessSettings failed", it)
+            toast(R.string.action_unavailable)
+        }
+    }
+
+    /**
+     * Tasks.org 启动链（对齐上游 LauncherScreen.newTask/openTasks + 原 Route.launchTasksApp）：
+     * newTask 优先显式导出 Activity（`com.todoroo.astrid.activity.MainActivity` + open_task=0），
+     * 失败回落标准 launch intent；未安装/被拒 → Toast 可见反馈（不静默）。
+     */
+    private fun launchTasksApp(newTask: Boolean) {
+        val context = getApplication<Application>()
+        val packageName = TasksRepository.Package
+        if (newTask) {
+            val explicit = Intent(Intent.ACTION_VIEW)
+                .setClassName(packageName, "com.todoroo.astrid.activity.MainActivity")
+                .putExtra("open_task", 0)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(explicit) }
+                    .onFailure { ModLog.e("GraceHomeViewModel newTask failed", it) }.isSuccess) return
+        }
+        val home = runCatching { context.packageManager.getLaunchIntentForPackage(packageName) }
+            .onFailure { ModLog.e("GraceHomeViewModel Tasks.org launch probe failed", it) }
+            .getOrNull()?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (home == null) {
+            toast(R.string.app_unavailable)
+            return
+        }
+        if (!runCatching { context.startActivity(home) }
+                .onFailure { ModLog.e("GraceHomeViewModel openTasks failed", it) }.isSuccess) {
+            toast(R.string.app_unavailable)
+        }
+    }
+
+    private fun toast(resId: Int) {
+        runCatching { Toast.makeText(getApplication(), resId, Toast.LENGTH_SHORT).show() }
+            .onFailure { ModLog.e("GraceHomeViewModel toast failed res=$resId", it) }
+    }
 
     // ---- 命令上行（宿主 → 模块 App 进程；命令在持有 token 的进程内执行）----
 
@@ -540,6 +741,9 @@ class GraceHomeViewModel(application: Application) : AndroidViewModel(applicatio
         weather.dispose()
         // 桥快照域：取消宽限期收尾 job + 清 pending
         bridge.dispose()
+        // 屏幕旋转观察流（绑定宿主 Activity，detach 必须停）
+        rotationJob?.cancel()
+        rotationJob = null
         // 桥命令接收器（仍在 VM 内注册，见 init）
         runCatching { getApplication<Application>().unregisterReceiver(bridgeReceiver) }
             .onFailure { ModLog.e("GraceHomeViewModel unregister bridge receiver failed", it) }

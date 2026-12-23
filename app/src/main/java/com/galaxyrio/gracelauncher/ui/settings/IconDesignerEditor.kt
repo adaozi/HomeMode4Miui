@@ -44,6 +44,8 @@ import com.galaxyrio.gracelauncher.data.icons.IconPackRepository
 import com.galaxyrio.gracelauncher.data.icons.ItemIconStore
 import com.galaxyrio.gracelauncher.data.icons.GraceButtonIcon
 import com.galaxyrio.gracelauncher.data.icons.isGraceButton
+import com.galaxyrio.gracelauncher.data.icons.itemIconOverridesFrom
+import com.galaxyrio.gracelauncher.data.icons.resolveItemIcon
 import com.galaxyrio.gracelauncher.ui.LauncherActions
 import com.galaxyrio.gracelauncher.ui.LauncherUiState
 import kotlinx.coroutines.launch
@@ -63,8 +65,8 @@ internal fun IconDesignerSettings(
     onPositionAndSize: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val repository = remember(context) { IconPackRepository(context) }
-    val store = remember(context) { ItemIconStore(context, repository) }
+    val repository = remember(context) { IconPackRepository.get(context) }
+    val store = remember(context) { ItemIconStore.get(context, repository) }
     val scope = rememberCoroutineScope()
     var pageName by rememberSaveable { mutableStateOf(if (selectedKey == null) DesignerPage.All.name else DesignerPage.Single.name) }
     val page = DesignerPage.entries.firstOrNull { it.name == pageName } ?: DesignerPage.Single
@@ -138,14 +140,21 @@ internal fun IconDesignerSettings(
         val saved = normalizedChoice(if (page == DesignerPage.All) ItemIcon.Theme.copy(design = design, display = bulkChoice.display)
             else choice.copy(design = design.copy(iconSize = if (button) 100 else bulkChoice.design?.iconSize ?: 100)))
         val savedApp = app
+        // 上游同步 v1.2.1/v1.2.4：只持久化与全局（All）不同的字段 —— 之后改全局
+        // 即可让"未单独定制"的选项跟着变。Grace 按钮外观独立、不继承 All，存全量。
+        val stored = if (savedPage == DesignerPage.Single && !button)
+            saved.itemIconOverridesFrom(bulkBaseline.design ?: sharedDesignerDefaults(uiState),
+                bulkBaseline.display ?: uiState.settings.iconDisplay, isShortcut = app?.shortcut != null)
+                .takeUnless { it == ItemIcon.Theme }
+            else saved
         saving = true
         scope.launch {
             try {
                 val success = if (savedPage == DesignerPage.All) actions.applyIconDesign(saved)
-                    else savedApp?.let { actions.setItemIcon(it, saved) } == true
+                    else savedApp?.let { actions.setItemIcon(it, stored) } == true
                 if (success) {
                     if (savedPage == DesignerPage.All) { bulk = saved; bulkBaseline = bulk }
-                    else { special = saved; specialBaseline = special; specialSaved = true }
+                    else { special = saved; specialBaseline = special; specialSaved = stored != null }
                     cleanImports(saved.source.takeIf { saved.kind == "image" })
                     colorPicker = null; pendingAction = null
                     if (then != null) perform(then)
@@ -205,7 +214,8 @@ internal fun IconDesignerSettings(
     // Drafts can initialize before Room emits; re-seed them while still pristine so a
     // saved override (or the shared display) is not frozen as "default" on first load.
     val savedIcon = app?.let { uiState.itemIcons[it.key] }
-    LaunchedEffect(savedIcon, app?.key) {
+    // 上游同步 v1.2.4：全局设计 / themedIcons 变化也要重新播种 —— 未单独定制的项必须跟随全局。
+    LaunchedEffect(savedIcon, app?.key, uiState.settings.iconDesign, uiState.themedIcons) {
         if (normalizedChoice(specialChoice) == normalizedChoice(specialBaseline)) {
             val seeded = initialDesignerChoice(uiState, app)
             if (seeded != special) { special = seeded; specialBaseline = seeded }
@@ -278,8 +288,12 @@ internal fun IconDesignerSettings(
                             Modifier.padding(top = 8.dp, bottom = 16.dp).height(previewHeight))
                         DesignerControlsPane(isAll, shownChoice, layered, !saving && page == displayed && (isAll || app != null),
                             app?.label, sourceLabel, dynamicColors, themeColors,
-                            if (isAll) IconDesign.defaults() else if (button) GraceButtonIcon.defaults else shared, colorPicker,
-                            uiState.settings.iconDisplay,
+                            if (isAll) IconDesign.defaults() else if (button) GraceButtonIcon.defaults
+                                else shared.itemDefaults(app?.shortcut != null), colorPicker,
+                            // 上游同步 v1.2.1：全局未勾选"套用到快捷方式"时，单项页的显示设置
+                            // 默认值不继承全局（快捷方式保持完整图标）。
+                            if (isAll || shared.appliesTo(app?.shortcut != null)) uiState.settings.iconDisplay
+                                else IconDisplaySettings(),
                             onSwitch = { request("choose") }, onSource = { sourcePicker = true }, onColor = { colorPicker = it },
                             onCloseColor = { colorPicker = null }, onChange = ::changeDesign,
                             onDisplay = { change(shownChoice.copy(display = it)) },
@@ -395,5 +409,8 @@ private fun initialDesignerChoice(uiState: LauncherUiState, app: LauncherApp?, i
     val shared = sharedDesignerDefaults(uiState)
     val saved = if (includeSpecial) app?.let { uiState.itemIcons[it.key] } else null
     if (app?.isGraceButton == true) return GraceButtonIcon.choice(saved)
-    return (saved ?: ItemIcon.Theme).copy(design = (saved?.design?.withThemeDefaults(shared) ?: shared).copy(iconSize = shared.iconSize))
+    // 上游同步 v1.2.1/v1.2.4：走 ItemIcon.resolve —— 单项按 overriddenFields 继承全局，
+    // 显示设置同理；快捷方式在全局未勾选时拿到空默认。
+    return (saved ?: ItemIcon.Theme).resolveItemIcon(shared, uiState.settings.iconDisplay,
+        isShortcut = app?.shortcut != null)
 }

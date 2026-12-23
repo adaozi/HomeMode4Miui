@@ -57,6 +57,7 @@ class LauncherSettingsRepository(private val database: LauncherDatabase) {
             showBatteryPercentage = settings.showBatteryPercentage,
             allowHapticFeedback = settings.allowHapticFeedback,
             allowScreenRotation = settings.allowScreenRotation,
+            rememberScreenPosition = settings.rememberScreenPosition,
             useDynamicColors = settings.useDynamicColors,
             themeColor = settings.themeColor,
             paletteStyle = settings.paletteStyle.name,
@@ -85,6 +86,7 @@ class LauncherSettingsRepository(private val database: LauncherDatabase) {
             appFontId = settings.appFontId,
             fontLibraryJson = settings.fontLibrary.encode(),
             fontColorsJson = settings.fontColors.encode(),
+            fontShadowJson = settings.fontShadow.encode(),
             listAppearanceJson = settings.listAppearance.encode(),
             applyFontToSettings = settings.applyFontToSettings,
             privateSpaceJson = settings.privateSpace.encode(),
@@ -106,6 +108,41 @@ class LauncherSettingsRepository(private val database: LauncherDatabase) {
             val current = dao.readSettings()?.toSettings() ?: LauncherSettings()
             updateSettings(transform(current))
         }
+    }
+
+    /**
+     * G-5（上游 v1.2.4 逐字移植）：日程外观与它的面板 widget 原子提交；
+     * 只有落库完成后才回传不再被任何表面引用的 widgetId（由宿主回收）。
+     */
+    suspend fun saveAgendaAppearance(style: AgendaAppearance, widget: HomeLayout?): List<Int> = database.withTransaction {
+        val items = database.itemsDao()
+        val previous = listOf(AgendaWidgetKey, AgendaWidgetDraftKey).flatMap { key ->
+            items.popup(key)?.let { PopupItem.decode(it.itemsJson) }.orEmpty()
+        }.mapNotNull { it.widget?.widgetId }.toSet()
+        val selected = widget?.takeIf { it.hasWidget }
+        require(selected == null || selected.widgetId in previous)
+        val current = dao.readSettings()?.toSettings() ?: LauncherSettings()
+        // An appearance draft must not reset the last action chosen on the agenda itself.
+        updateSettings(current.copy(agendaAppearance = style.normalized().copy(
+            lastCreateAction = current.agendaAppearance.lastCreateAction)))
+        if (selected == null) items.deletePopup(AgendaWidgetKey)
+        else items.savePopup(AppPopupEntity(AgendaWidgetKey,
+            PopupItem.encode(listOf(PopupItem("widget:${selected.widgetId}", selected)))))
+        items.deletePopup(AgendaWidgetDraftKey)
+        val retained = items.readPopups().flatMap { PopupItem.decode(it.itemsJson) }.mapNotNull { it.widget?.widgetId }.toSet() +
+            current.homeLayout.widgetId
+        previous.filterNot { it in retained }
+    }
+
+    /** G-5：日程外观页「放弃更改」—— 删除草稿行并回传需要回收的草稿 widgetId。 */
+    suspend fun discardAgendaWidgetDraft(): List<Int> = database.withTransaction {
+        val items = database.itemsDao()
+        val removed = items.popup(AgendaWidgetDraftKey)?.let { PopupItem.decode(it.itemsJson) }.orEmpty()
+            .mapNotNull { it.widget?.widgetId }
+        items.deletePopup(AgendaWidgetDraftKey)
+        val retained = items.readPopups().flatMap { PopupItem.decode(it.itemsJson) }.mapNotNull { it.widget?.widgetId }.toSet() +
+            (dao.readSettings()?.toSettings()?.homeLayout?.widgetId ?: -1)
+        removed.filterNot { it in retained }
     }
 
     /**
@@ -140,7 +177,11 @@ class LauncherSettingsRepository(private val database: LauncherDatabase) {
         require(name.isNotEmpty()) { "A folder name must not be blank" }
         val keys = folder.appKeys.filter(String::isNotBlank).distinct()
         database.withTransaction {
-            dao.upsertFolder(LauncherFolderEntity(folder.id, name, folder.placement.name, folder.appListAtBottom, folder.autoHideApps, folder.isAppStack))
+            // E-4：widgetStackJson 列由 1.3.x 写入，本批尚未实现 Widget 堆叠 ——
+            // 保存文件夹时保留既有列值，避免整行 upsert 把它清空（未来同步 1.3.x 不丢数据）。
+            val existing = dao.folder(folder.id)
+            dao.upsertFolder(LauncherFolderEntity(folder.id, name, folder.placement.name, folder.appListAtBottom,
+                folder.autoHideApps, folder.isAppStack, existing?.widgetStackJson))
             val itemsDao = database.itemsDao()
             val previous = itemsDao.popup(folder.key)?.let { PopupItem.decode(it.itemsJson) }.orEmpty()
             // Membership callers must not discard widgets or move them to the end.
@@ -197,6 +238,7 @@ private fun LauncherSettingsEntity.toSettings() = LauncherSettings(
     showBatteryPercentage = showBatteryPercentage,
     allowHapticFeedback = allowHapticFeedback,
     allowScreenRotation = allowScreenRotation,
+    rememberScreenPosition = rememberScreenPosition,
     useDynamicColors = useDynamicColors,
     themeColor = themeColor,
     paletteStyle = decodePaletteStyle(paletteStyle),
@@ -224,6 +266,7 @@ private fun LauncherSettingsEntity.toSettings() = LauncherSettings(
     appFontId = appFontId,
     fontLibrary = FontLibrary.decode(fontLibraryJson, appFontId),
     fontColors = FontColors.decode(fontColorsJson),
+    fontShadow = FontShadow.decode(fontShadowJson),
     listAppearance = ListAppearance.decode(listAppearanceJson, hideFavoriteNames),
     applyFontToSettings = applyFontToSettings,
     privateSpace = ProfileSettings.decode(privateSpaceJson),

@@ -77,11 +77,20 @@ internal fun LazyListScope.iconDesignerControls(
     val cookie = design.shape == IconShape.Cookie
     val adjustableCorners = design.shape == IconShape.Pebble || design.shape == IconShape.Square
     val canAddTray = all || !layered
-    val count = when (style) {
+    val count = (when (style) {
         IconDisplayStyle.Hidden -> 1
         IconDisplayStyle.Dot -> 4
         IconDisplayStyle.Full -> (if (all) 8 else 9) + (if (cookie || adjustableCorners) 1 else 0) +
             (if (canAddTray) 1 else 0) + (if (showSuggestions && !all) 1 else 0) + (if (showDisplayModes) 1 else 0)
+    }) + if (all) 1 else 0
+    // 上游同步 v1.2.1：全局页（All）独有开关 —— 勾选后快捷方式也套用图标设计器设置。
+    fun shortcutSetting(position: Int) {
+        if (all) item("apply_to_shortcuts") {
+            SettingsToggleItem(stringResource(R.string.grace_icon_designer_apply_to_shortcuts), null,
+                design.applyToShortcuts, position, count, "icon_designer_apply_to_shortcuts", enabled = enabled) {
+                onChange(design.copy(applyToShortcuts = it))
+            }
+        }
     }
     var index = 0
     if (showDisplayModes) {
@@ -107,7 +116,7 @@ internal fun LazyListScope.iconDesignerControls(
             }
         }
     }
-    if (style == IconDisplayStyle.Hidden) return
+    if (style == IconDisplayStyle.Hidden) { shortcutSetting(1); return }
     if (style == IconDisplayStyle.Dot) {
         item("dot_size") {
             DesignerSegment(1, count, "icon_designer_dot_size_control") {
@@ -135,6 +144,7 @@ internal fun LazyListScope.iconDesignerControls(
                     colorModifier("dot"), { onColor("dot") }) { onDisplay(effective.withColor(default)) }
             }
         }
+        shortcutSetting(4)
         return
     }
     if (!all) {
@@ -264,6 +274,7 @@ internal fun LazyListScope.iconDesignerControls(
                 enabled, "icon_designer_rotation", suffix = "°") { onChange(design.copy(rotation = it)) }
         }
     }
+    if (all) shortcutSetting(index++)
     item("effects") {
         SegmentedListItem(shapes = ListItemDefaults.segmentedShapes(index, count),
             colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceBright),
@@ -388,7 +399,9 @@ private fun DesignerColorRow(label: String, choice: IconColor?, default: IconCol
         Row(Modifier.weight(1f).then(modifier).heightIn(min = 64.dp).clip(MaterialTheme.shapes.medium)
             .clickable(enabled = enabled, role = Role.Button, onClick = onPick).testTag(tag).padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            val swatch = choice?.let { Color(it.resolve(theme, appColor)) } ?: MaterialTheme.colorScheme.surfaceContainerHighest
+            // 上游同步 v1.2.4：色板预览必须传 colorScheme，否则 materialRole 角色色预览回落主题色。
+            val swatch = choice?.let { Color(it.resolve(theme, appColor, colorScheme = MaterialTheme.colorScheme)) }
+                ?: MaterialTheme.colorScheme.surfaceContainerHighest
             val outline = MaterialTheme.colorScheme.outline
             Canvas(Modifier.size(28.dp)) {
                 val radius = size.minDimension / 2 - 1.dp.toPx()
@@ -410,8 +423,8 @@ private fun DesignerColorRow(label: String, choice: IconColor?, default: IconCol
 
 @Composable
 internal fun <T : Enum<T>> DesignerConnectedChoices(options: List<T>, selected: T, enabled: Boolean, tag: String,
-    label: @Composable (T) -> String, onSelect: (T) -> Unit) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup().padding(top = 12.dp),
+    label: @Composable (T) -> String, topPadding: androidx.compose.ui.unit.Dp = 12.dp, onSelect: (T) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup().padding(top = topPadding),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
         options.forEachIndexed { index, option ->
             ToggleButton(checked = selected == option, onCheckedChange = { onSelect(option) }, enabled = enabled,

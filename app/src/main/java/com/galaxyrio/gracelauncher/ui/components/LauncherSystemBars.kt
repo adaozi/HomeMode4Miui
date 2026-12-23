@@ -48,13 +48,15 @@ internal fun rememberLauncherSystemBars(
     autoHide: Boolean,
     darkIcons: Boolean,
     allowPullDown: Boolean,
+    // 上游 v1.3.1 新增：导航栏图标明暗可与状态栏解耦（默认沿用 darkIcons，源码兼容）。
+    darkNavigationIcons: Boolean = darkIcons,
 ): NestedScrollConnection {
     val window = hostWindow
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val bars = remember(window, view) { window?.let { LauncherStatusBar(it, view, autoHide) } }
     val canPullDown by rememberUpdatedState(allowPullDown)
-    SideEffect { bars?.configure(autoHide, darkIcons) }
+    SideEffect { bars?.configure(autoHide, darkIcons, darkNavigationIcons) }
     DisposableEffect(bars, lifecycle, view) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -113,9 +115,9 @@ private class LauncherStatusBar(window: Window, private val view: View, private 
         if (Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced = false
     }
 
-    fun configure(hide: Boolean, darkIcons: Boolean) {
+    fun configure(hide: Boolean, darkIcons: Boolean, darkNavigationIcons: Boolean) {
         insets.isAppearanceLightStatusBars = darkIcons
-        insets.isAppearanceLightNavigationBars = darkIcons
+        insets.isAppearanceLightNavigationBars = darkNavigationIcons
         if (autoHide == hide) return
         autoHide = hide
         view.removeCallbacks(hideLater)

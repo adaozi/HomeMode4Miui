@@ -6,6 +6,24 @@ enum class GraceButtonAction {
     App, Shortcut, Folder, Settings, Search, Website, LockScreen, AppList, WidgetScreen, Notifications, QuickSettings, Assistant, Agenda, Disabled;
 
     val requiresAccessibility: Boolean get() = this == LockScreen || this == Notifications || this == QuickSettings
+
+    /**
+     * 上游 v1.2.4（P13）：是否走「非无障碍后端」。
+     *
+     * 模块适配（与上游的唯一差异）：上游只把 Notifications / QuickSettings 归入
+     * StatusBarManager 通道，LockScreen 恒走无障碍（本仓上游作为第三方桌面没有原生锁屏）。
+     * 本模块的原生层（platform/HostSystemActions）三个动作齐全 —— 锁屏 = MIUI
+     * ExtraStatusBarManager toggle 广播（extra_TOGGLE_ID=10，OS2/OS3 逆向一致），
+     * 通知栏 / 快捷设置 = StatusBarManager 反射，且全部无需任何授权。
+     * 若照上游逐字实现，锁屏会被路由到无障碍层，丢掉零授权的原生实现 = 装机回退。
+     * 故三个动作一并纳入。
+     */
+    fun usesStatusBarApi(preferNonAccessibility: Boolean): Boolean =
+        preferNonAccessibility && (this == LockScreen || this == Notifications || this == QuickSettings)
+
+    /** 上游 v1.2.4（P13）：按后端偏好收敛后的无障碍需求（供 platform/SystemActionRouting 选路）。 */
+    fun requiresAccessibility(preferNonAccessibility: Boolean): Boolean =
+        requiresAccessibility && !usesStatusBarApi(preferNonAccessibility)
 }
 
 enum class GraceButtonGesture(val storageKey: String) {

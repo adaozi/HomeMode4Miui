@@ -28,6 +28,8 @@ import android.util.Log
 import androidx.compose.ui.graphics.asAndroidBitmap
 import com.galaxyrio.gracelauncher.data.media.MediaCommand
 import com.galaxyrio.gracelauncher.data.media.MediaSessionRepository
+import com.galaxyrio.gracelauncher.data.media.mediaNotifications
+import com.galaxyrio.gracelauncher.data.notifications.AppNotification
 import com.galaxyrio.gracelauncher.data.notifications.appNotifications
 import com.homemode4miui.util.ModLog
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +73,10 @@ object GraceBridgeEngine {
             registerCommandReceiver(app)
             observe()
             startWatchdog()
+            // G-1（2026-12-20）：Tasks.org 任务桥随引擎启动（恢复已持久化策略；
+            // READ/WRITE_TASKS 仅本进程持有 —— 上游 LauncherViewModel 同进程直读的跨进程等价）
+            runCatching { TasksBridge.start(app) }
+                .onFailure { ModLog.e("GraceBridgeEngine TasksBridge start failed", it) }
             // notif7.5：root 保活（best-effort，后台线程，su 被拒即静默停用 ——
             // 防线前移：尽量让 MIUI 不解绑 listener；notif7 自愈链仍是兜底）
             com.homemode4miui.bridge.RootKeepAlive.apply(app)
@@ -111,13 +117,7 @@ object GraceBridgeEngine {
         engineScope.launch(Dispatchers.Default) {
             runCatching {
                 appNotifications.state.collect { map ->
-                    val fingerprint = GraceBridge.encodeNotifications(map)
-                    if (fingerprint == lastNotificationsFingerprint) return@collect
-                    lastNotificationsFingerprint = fingerprint
-                    // notif6：通知快照下发打点（含应用数/条目数，诊断"通知消失"）
-                    ModLog.i("GraceBridgeEngine send notifications: apps=${map.size} " +
-                        "entries=${map.values.sumOf(List<*>::size)} len=${fingerprint.length}")
-                    send(GraceBridge.ACTION_NOTIFICATIONS, fingerprint, null)
+                    publishNotifications(map, force = false)
                 }
             }.onFailure { ModLog.e("GraceBridgeEngine notifications observe failed", it) }
         }
@@ -154,15 +154,39 @@ object GraceBridgeEngine {
         }
     }
 
-    private fun send(action: String, json: String, art: ByteArray?) {
+    /**
+     * D8（G-4）：通知快照编码 + 指纹去重 + 下发。
+     *
+     * - `meta.conn` 取模块进程 NLS 绑定态 `mediaNotifications.state.value.connected`
+     *   （G4/G5：false → 宿主 Stale，保留行 + 动作区置灰）。
+     * - 指纹 = 完整 wire JSON（含 `ih` 与 `icons` 索引）→ 仅图标 hash 变化也会重发。
+     * - 图标 blob 随 [GraceBridge.EXTRA_ICON_BLOB] 同包发出（≤128KB，与 JSON 分账）。
+     * - 调用方在 Dispatchers.Default（图标解码/压缩不占主线程）。
+     */
+    private fun publishNotifications(map: Map<String, List<AppNotification>>, force: Boolean) {
+        val app = context ?: return
+        val connected = mediaNotifications.state.value.connected
+        val encoded = GraceBridge.encodeNotifications(map, app, connected)
+        if (!force && encoded.json == lastNotificationsFingerprint) return
+        lastNotificationsFingerprint = encoded.json
+        // notif6 + D8：通知快照下发打点（应用数/条目数/JSON 字节/图标 blob 字节/conn，诊断"通知消失"）
+        ModLog.i("GraceBridgeEngine send notifications: apps=${map.size} " +
+            "entries=${map.values.sumOf(List<*>::size)} len=${encoded.json.length} " +
+            "icons=${encoded.iconBlob?.size ?: 0} conn=$connected")
+        send(GraceBridge.ACTION_NOTIFICATIONS, encoded.json, null, encoded.iconBlob)
+    }
+
+    private fun send(action: String, json: String, art: ByteArray?, iconBlob: ByteArray? = null) {
         val app = context ?: return
         runCatching {
             val intent = Intent(action).setPackage(GraceBridge.PACKAGE_HOST)
                 .putExtra(GraceBridge.EXTRA_JSON, json)
             if (art != null) intent.putExtra(GraceBridge.EXTRA_ART, art)
+            if (iconBlob != null) intent.putExtra(GraceBridge.EXTRA_ICON_BLOB, iconBlob)
             app.sendBroadcast(intent)
             // hotfix4 诊断：每次实际发送打点（指纹去重后频率低），logcat 可见
-            ModLog.i("GraceBridgeEngine send $action len=${json.length} art=${art?.size ?: 0}")
+            ModLog.i("GraceBridgeEngine send $action len=${json.length} art=${art?.size ?: 0} " +
+                "icons=${iconBlob?.size ?: 0}")
         }.onFailure { ModLog.e("GraceBridgeEngine send $action failed", it) }
     }
 
@@ -174,6 +198,15 @@ object GraceBridgeEngine {
             val result = mediaRepository?.command(sessionId, command) ?: false
             // hotfix8 诊断：控制命令闭环打点（logcat tag HomeMode4Miui）
             ModLog.i("GraceBridgeEngine mediaCommand($sessionId, $command) -> $result")
+            // B1：命令成功后强制重发当前媒体快照。Seek 只改 positionMs（刻意未纳入
+            // 语义指纹），ToggleShuffle 只改 shuffleEnabled —— 不显式重发的话宿主进度条
+            // / 随机态会停在旧值，直到下一次曲目或播放状态变化。
+            if (result) {
+                scope?.launch {
+                    runCatching { publishMediaCurrent() }
+                        .onFailure { ModLog.e("GraceBridgeEngine publish after mediaCommand failed", it) }
+                }
+            }
             result
         }.getOrDefault(false)
     }
@@ -198,6 +231,47 @@ object GraceBridgeEngine {
         // notif7：断连即刻尝试重绑（原逻辑只等宿主挂载触发 —— MIUI 解绑后桌面
         // 可能长期不重新挂载，通知就一直死着）
         ensureListenerBound()
+        // D8（F9 / G4 / G5）：NLS 被 MIUI 强制 unbind（授权仍在 → keepDisplay=true 保留
+        // 最后已知通知）时，store 状态未变不会触发 collect，宿主此前**永远不知道快照
+        // 已过期** → 点动作必失败。这里显式补发一份快照：meta.conn=false（mediaNotifications
+        // 已 disconnected）+ 当前保留项 → 宿主置 Stale（保留行、动作区置灰）。
+        // 授权被撤销（keep=false）由 MediaNotificationListener 调 publishEmptyNotifications()
+        // / collect 发空快照（conn=false）；两者状态一致。
+        scope?.launch(Dispatchers.Default) {
+            runCatching {
+                val map = appNotifications.state.value
+                if (map.isNotEmpty()) publishNotifications(map, force = true)
+            }.onFailure { ModLog.e("GraceBridgeEngine publish stale notifications failed", it) }
+        }
+    }
+
+    /**
+     * D8-0（F9）：listener 解绑且授权已撤销 → 主动下发**空通知快照**。
+     *
+     * 根因：`onListenerDisconnected` 原先只清指纹、不发广播；宿主无法感知"快照已
+     * 过期"，会继续显示陈旧通知。本方法显式发一次 `ACTION_NOTIFICATIONS` 空 payload
+     * （`encodeNotifications(emptyMap(), app, connected = false)` → `{meta:{conn:false}, apps:[]}`）。
+     *
+     * 只在**授权确实被撤销**时调用（见 MediaNotificationListener.onListenerDisconnected
+     * 的 notif-churn 注释）：授权仍在的 MIUI 省电解绑发 `conn=false` 的保留项快照
+     * （见 [onListenerDisconnected]），不发空广播，否则桌面会清行闪烁。
+     *
+     * D8（G4/G5）：D8-1 起 wire 为 `{meta, apps}` 信封 —— 本方法显式带
+     * `meta.conn=false`（快照失效语义），宿主落 `Stale`（若权限位同步为 false 则
+     * Route 先判 `PermissionRequired` 隐藏弹层）。
+     */
+    fun publishEmptyNotifications() {
+        val app = context ?: return
+        start(app)
+        scope?.launch(Dispatchers.Default) {
+            runCatching {
+                val encoded = GraceBridge.encodeNotifications(emptyMap(), app, connected = false)
+                lastNotificationsFingerprint = encoded.json
+                send(GraceBridge.ACTION_NOTIFICATIONS, encoded.json, null, null)
+                ModLog.i("GraceBridgeEngine publishEmptyNotifications " +
+                    "(listener unbound, snapshot invalidated, conn=false)")
+            }.onFailure { ModLog.e("GraceBridgeEngine publishEmptyNotifications failed", it) }
+        }
     }
 
     // ---- notif1：宿主挂载拉取（SNAPSHOT_REFRESH 命令）----
@@ -299,13 +373,11 @@ object GraceBridgeEngine {
         ensureListenerBound()
         lastNotificationsFingerprint = null
         lastMediaFingerprint = null
-        // 通知快照纯 JSON（StateFlow 当前值，即使空也发 —— 宿主据此清行）。
-        // hotfix：编码移 Default（onReceive 主线程不再做 192KB 级 JSON 构建）
+        // 通知快照全量 wire（StateFlow 当前值，即使空也发 —— 宿主据此清行）。
+        // hotfix：编码移 Default（onReceive 主线程不再做 192KB 级 JSON 构建 + 图标解码）
         scope?.launch(Dispatchers.Default) {
-            runCatching {
-                send(GraceBridge.ACTION_NOTIFICATIONS,
-                    GraceBridge.encodeNotifications(appNotifications.state.value), null)
-            }.onFailure { ModLog.e("GraceBridgeEngine refreshSnapshots notifications failed", it) }
+            runCatching { publishNotifications(appNotifications.state.value, force = false) }
+                .onFailure { ModLog.e("GraceBridgeEngine refreshSnapshots notifications failed", it) }
         }
         // 媒体快照含封面编码（Dispatchers.Default），走引擎协程
         scope?.launch { publishMediaCurrent() }
@@ -329,9 +401,20 @@ object GraceBridgeEngine {
         send(GraceBridge.ACTION_MEDIA, GraceBridge.encodeMedia(nowPlaying, art).toString(), art)
     }
 
-    /** notif4：媒体语义指纹（含封面对象身份；identityHashCode 区分新旧位图）。 */
+    /**
+     * notif4：媒体语义指纹（含封面对象身份；identityHashCode 区分新旧位图）。
+     *
+     * B2 补齐：新增 v1.2.4 结构性字段（专辑/时长/可拖动/可随机/随机态/封面取色），
+     * 否则这些字段变化（例如曲目时长异步到位）时会被指纹去重吞掉，宿主一直拿
+     * durationMs=0（进度条恒空）。
+     * 刻意**不含** positionMs / positionUpdatedAtMs / playbackSpeed —— 它们随播放
+     * 状态回调高频变化，纳入指纹会把广播频率抬到播放位置更新率（每次都重编码封面
+     * JPEG）。进度重同步改由命令成功后显式 publishMediaCurrent() 承担（见 mediaCommand）。
+     */
     private fun mediaFingerprint(nowPlaying: com.galaxyrio.gracelauncher.data.media.NowPlaying): String =
         listOf(nowPlaying.sessionId, nowPlaying.revision, nowPlaying.title, nowPlaying.artist,
             nowPlaying.playing, nowPlaying.canToggle, nowPlaying.canPrevious, nowPlaying.canNext,
-            nowPlaying.artwork?.let(System::identityHashCode) ?: 0).joinToString("|")
+            nowPlaying.artwork?.let(System::identityHashCode) ?: 0,
+            nowPlaying.album, nowPlaying.durationMs, nowPlaying.canSeek, nowPlaying.canShuffle,
+            nowPlaying.shuffleEnabled, nowPlaying.artworkSeedColor).joinToString("|")
 }

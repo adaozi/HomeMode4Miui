@@ -148,7 +148,9 @@ class MiuiWeatherRepository(context: Context) {
             // day 行为实况、其余为预报（day 语义变化时此规则仍然成立）。
             val sorted = rows.sortedBy { it.day }
             val live = sorted.firstOrNull()
-            val forecast = sorted.drop(1).take(5)
+            // 预报行上限对齐设置项上限（14 天）：provider 有几行给几行，不再被数据层
+            // 硬编码 5 天截断（消费侧 AgendaSheet 按日期去重 + 过滤过期日，多给不崩）。
+            val forecast = sorted.drop(1).take(MAX_FORECAST_DAYS)
             val currentWeather = live?.let { current(it, now) }
             val hourly = loadHourly(selected.id, live?.publishTime ?: rows.firstOrNull()?.publishTime, now)
             WeatherState(
@@ -287,6 +289,8 @@ class MiuiWeatherRepository(context: Context) {
 
         /** MIUI provider 温度恒为摄氏整数（weatherappconfig.unit 仅为展示单位）。 */
         const val UNIT = "c"
+        /** 预报日行上限 = 设置页「预报天数」上限；provider 实际给几行由 provider 决定。 */
+        const val MAX_FORECAST_DAYS = 14
         const val ATTRIBUTION = "小米天气"
     }
 }

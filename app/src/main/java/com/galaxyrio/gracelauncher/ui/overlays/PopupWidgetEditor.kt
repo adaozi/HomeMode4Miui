@@ -6,7 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -33,6 +35,8 @@ import com.galaxyrio.gracelauncher.data.HomeLayout
 import com.galaxyrio.gracelauncher.ui.components.LauncherIcon
 import com.galaxyrio.gracelauncher.ui.components.LauncherSymbol
 import com.galaxyrio.gracelauncher.ui.widgets.HomeWidget
+import com.galaxyrio.gracelauncher.ui.widgets.WidgetConfigurationButton
+import com.galaxyrio.gracelauncher.ui.widgets.WidgetLongPressConfiguration
 import com.galaxyrio.gracelauncher.ui.widgets.rememberHostedWidget
 import kotlin.math.roundToInt
 
@@ -44,12 +48,19 @@ internal fun PopupWidgetControls(
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("popup_widget_controls")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(layout.popupFullWidth, onClick = { onChange(layout.copy(popupFullWidth = !layout.popupFullWidth), true) },
-                label = { Text(stringResource(R.string.popup_widget_full_width), maxLines = 1) },
-                modifier = Modifier.weight(1f).testTag("popup_widget_full_width"))
-            FilterChip(layout.popupBackground, onClick = { onChange(layout.copy(popupBackground = !layout.popupBackground), true) },
-                label = { Text(stringResource(R.string.popup_widget_background), maxLines = 1) },
-                modifier = Modifier.weight(1f).testTag("popup_widget_background"))
+            // P7（v1.2.4）：上游 1.2.1/1.2.2「部分小组件无法编辑」修复 —— 恒暴露配置入口，
+            // 并让 chip 行可横滑，保证窄弹层/大字号下 Done 仍可达。
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(layout.popupFullWidth, onClick = { onChange(layout.copy(popupFullWidth = !layout.popupFullWidth), true) },
+                    label = { Text(stringResource(R.string.popup_widget_full_width), maxLines = 1) },
+                    modifier = Modifier.testTag("popup_widget_full_width"))
+                FilterChip(layout.popupBackground, onClick = { onChange(layout.copy(popupBackground = !layout.popupBackground), true) },
+                    label = { Text(stringResource(R.string.popup_widget_background), maxLines = 1) },
+                    modifier = Modifier.testTag("popup_widget_background"))
+                WidgetConfigurationButton(layout, onBeforeOpen = onDone)
+            }
             IconButton(onClick = onDone, modifier = Modifier.size(40.dp).testTag("popup_widget_done")
                 .semantics { contentDescription = done }) { LauncherIcon(LauncherSymbol.Check) }
         }
@@ -72,7 +83,9 @@ internal fun PopupWidgetItem(
     onDragStart: () -> Unit, onDrag: (Float) -> Unit, onDragEnd: (Boolean) -> Unit,
     onResizing: (Boolean) -> Unit,
     horizontalInset: Dp = 18.dp,
-) {
+    // P7（v1.2.4）：上游新增。默认 true → FolderPopup 等旧调用点零改动。
+    editable: Boolean = true,
+) = WidgetLongPressConfiguration {
     val hosted = rememberHostedWidget(layout)
     val density = LocalDensity.current.density
     val context = LocalContext.current
@@ -115,7 +128,7 @@ internal fun PopupWidgetItem(
             .onGloballyPositioned { coordinates = it }) {
             Box(Modifier.matchParentSize().clip(RoundedCornerShape(16.dp))
                 .background(if (layout.popupBackground) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)) {
-                HomeWidget(layout, hosted, height, editing = selected, enabled = enabled,
+                HomeWidget(layout, hosted, height, editing = selected, enabled = enabled, editGesturesEnabled = editable,
                     hapticsEnabled = haptics, onLongPress = {},
                     onDragStart = { _, _ -> currentStart() },
                     onDrag = { _, y -> currentDrag(y) }, onDragEnd = { currentEnd(it) },
@@ -124,8 +137,8 @@ internal fun PopupWidgetItem(
             if (selected) {
                 // The native child is disabled while selected. Only this widget's
                 // body gets a held-drag recognizer; app rows retain their details action.
-                Box(Modifier.matchParentSize().pointerInput(enabled) {
-                    if (enabled) {
+                Box(Modifier.matchParentSize().pointerInput(enabled, editable) {
+                    if (enabled && editable) {
                         var previous = Offset.Zero
                         detectDragGesturesAfterLongPress(
                             onDragStart = {

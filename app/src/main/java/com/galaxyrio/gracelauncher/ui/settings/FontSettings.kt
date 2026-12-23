@@ -26,18 +26,25 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun appFontLabel(id: String?): String = AppFont.entries.firstOrNull { it.id == id }?.let {
-    stringResource(when (it) {
-        AppFont.Default -> R.string.clock_font_default
-        AppFont.System -> R.string.font_system
-        AppFont.NotoSans -> R.string.font_noto_sans
-        AppFont.Sacramento -> R.string.clock_sacramento
-        AppFont.Bokor -> R.string.clock_bokor
-        AppFont.Plaster -> R.string.clock_plaster
-        AppFont.Monoton -> R.string.clock_monoton
-        AppFont.LuckiestGuy -> R.string.font_luckiest_guy
-    })
-} ?: id?.let(ClockFontStore::displayName) ?: stringResource(R.string.clock_font_unavailable)
+internal fun appFontLabel(id: String?): String {
+    // v2.9.190：字体库内置 Josefin 的 id = FontLibrary.Josefin（"josefin_sans"），而 AppFont.Default.id = null
+    // → 旧实现 firstOrNull{ id } 匹配不到，再落 displayName 校验（非 UUID 文件名）失败，显示成
+    // 「字体不可用 · 已使用默认字体」，让用户把内置默认字体误认成不可用占位项。映射回 Default 既有文案。
+    val font = AppFont.entries.firstOrNull { it.id == id }
+        ?: AppFont.Default.takeIf { id == com.galaxyrio.gracelauncher.data.FontLibrary.Josefin }
+    return font?.let {
+        stringResource(when (it) {
+            AppFont.Default -> R.string.clock_font_default
+            AppFont.System -> R.string.font_system
+            AppFont.NotoSans -> R.string.font_noto_sans
+            AppFont.Sacramento -> R.string.clock_sacramento
+            AppFont.Bokor -> R.string.clock_bokor
+            AppFont.Plaster -> R.string.clock_plaster
+            AppFont.Monoton -> R.string.clock_monoton
+            AppFont.LuckiestGuy -> R.string.font_luckiest_guy
+        })
+    } ?: id?.let(ClockFontStore::displayName) ?: stringResource(R.string.clock_font_unavailable)
+}
 
 @Composable
 internal fun AppFontDialog(selected: String?, onSelect: (String?) -> Unit, onDismiss: () -> Unit) {

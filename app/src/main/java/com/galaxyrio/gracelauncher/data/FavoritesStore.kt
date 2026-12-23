@@ -52,6 +52,20 @@ class FavoritesStore internal constructor(private val preferences: SharedPrefere
         return updated
     }
 
+    /**
+     * G-13：外部 pin 入口（GracePinItemHook 后台线程）—— pin 的快捷方式直接进入首页收藏。
+     * 上游 PinItemViewModel.addShortcut 语义（FavoritesStore 尾部追加，重复 pin 不重复/不移除）。
+     * 与 [add] 的差别：无既有收藏序时不触发"默认收藏"初始化（钩子线程没有应用清单，
+     * 不能拿空 apps 走 favoritesFor 把默认收藏写空）。返回落盘后的收藏序。
+     */
+    @Synchronized
+    fun addPinnedKey(appKey: String): List<String> {
+        if (appKey.isBlank()) return currentOrder().orEmpty()
+        val updated = (currentOrder().orEmpty() + appKey).distinct()
+        save(updated)
+        return updated
+    }
+
     fun reorder(requested: List<String>, current: List<String>): List<String> {
         // Only reorder existing members. The editor omits hidden/uninstalled apps;
         // leave their slots intact so unhiding or reinstalling restores them.

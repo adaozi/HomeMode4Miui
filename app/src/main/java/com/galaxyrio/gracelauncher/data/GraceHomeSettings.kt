@@ -22,6 +22,7 @@ package com.galaxyrio.gracelauncher.data
 import android.content.Context
 import androidx.core.content.edit
 import com.materialkolor.PaletteStyle
+import com.galaxyrio.gracelauncher.data.weather.WeatherConnectionPreferences
 
 data class GraceHomeSettings(
     val clockEnabled: Boolean = true,
@@ -57,6 +58,17 @@ data class GraceHomeSettings(
     val mediaAlwaysVisible: Boolean = false,
     /** B6.1：无播放会话时点击播放器打开的应用（launcher_settings.mediaAppKey 列；null = 桥默认行为）。 */
     val mediaAppKey: String? = null,
+    /**
+     * 上游 1.2.4（DB v27）：播放中保持显示（下滑仅回弹不移除）。
+     * 桌面 SP 模型必须有这个字段，否则设置页改完桌面恒读默认 true（契约 §2 第 ④ 落点）。
+     */
+    val mediaKeepWhilePlaying: Boolean = true,
+    /** 上游 1.2.4（DB v27）：播放器下滑关闭阻力 0..90（桌面 HomeMediaPlayer 参数）。 */
+    val dismissResistance: Int = 75,
+    /** 上游 1.2.4（DB v27）：播放器下滑关闭阈值 dp 24..160。 */
+    val dismissThresholdDp: Int = 72,
+    /** 上游 1.2.4（DB v32）：媒体组件样式（JSON 列 mediaStyleJson）。 */
+    val mediaStyle: MediaPlayerStyle = MediaPlayerStyle(),
     /** 原版 clockAppKey：点击时钟打开的应用（launcher_settings.clockAppKey 列；null = 标准 SHOW_ALARMS）。 */
     val clockAppKey: String? = null,
     /** 原版 allowHapticFeedback：桌面触感反馈（行内拖拽/widget 把手等，宿主渲染接线）。 */
@@ -95,6 +107,8 @@ data class GraceHomeSettings(
     val fontLibrary: FontLibrary = FontLibrary(),
     /** 上游 1.2.2：逐元素字体颜色（JSON 列 fontColorsJson；桌面主题层 provide LocalFontColors）。 */
     val fontColors: FontColors = FontColors(),
+    /** 上游 1.3.0：文字阴影（JSON 列 fontShadowJson；桌面主题层 provide LocalFontShadow）。 */
+    val fontShadow: FontShadow = FontShadow(),
     /** hotfix（appFont 桌面接线）：字体选择（launcher_settings.appFontId 列；设置页经桥落库）。 */
     val appFontId: String? = null,
     /** hotfix（iconSize 桌面接线）：全局图标设计（launcher_settings.iconDesignJson 列；design.iconSize = 图标显示尺寸 80..150）。 */
@@ -112,6 +126,25 @@ data class GraceHomeSettings(
     val amoledMode: Boolean = false,
     /** 上游同步 v1.1.8 S8a：工作资料模型（JSON 列 workProfileJson；schema v19 已有列）。 */
     val workProfile: ProfileSettings = ProfileSettings.workDefaults(),
+    /**
+     * 上游 1.3.0：记住桌面位置 / 熄屏后总是回第一页。
+     * 桌面 SP 模型必须有这个字段，否则桌面侧恒读默认值（= 总是回第一页）。
+     */
+    val rememberScreenPosition: Boolean = false,
+    // ---- 遗留 5 落点补齐（契约 §2 第 ④ 落点）----
+    // entity 列与桥 wire 键此前已由 B3/D 批补通，但桌面 SP 模型缺字段 → 桌面恒读默认值。
+    /** 上游 1.2.4（DB v33）：允许屏幕旋转（launcher_settings.allowScreenRotation；默认允许）。 */
+    val allowScreenRotation: Boolean = true,
+    /** 上游：天气地点 id（launcher_settings.weatherLocationId；null = 未选地点）。 */
+    val weatherLocationId: String? = null,
+    /** 上游：天气连接偏好（JSON 列 weatherConnectionJson；Gadgetbridge / 位置更新通知器）。 */
+    val weatherConnection: WeatherConnectionPreferences = WeatherConnectionPreferences(),
+    /** 上游 1.2.4（DB v34）：Agenda 页外观（JSON 列 agendaAppearanceJson）。 */
+    val agendaAppearance: AgendaAppearance = AgendaAppearance(),
+    /** 上游 1.2.4：设置页套用全局字体（launcher_settings.applyFontToSettings；默认 true）。 */
+    val applyFontToSettings: Boolean = true,
+    /** 上游 1.2.4（DB v25）：免无障碍服务优先（launcher_settings.preferNonAccessibility；默认 false）。 */
+    val preferNonAccessibility: Boolean = false,
 ) {
     /** 对齐原版 LauncherSettings.enabledIconPackPackages：空列表 = 系统图标。 */
     val enabledIconPackPackages: List<String>
@@ -130,6 +163,10 @@ data class GraceHomeSettings(
                    appCategoriesJson: String? = null,
                    digitalWellbeingJson: String? = null,
                    mediaAlwaysVisible: Boolean = false, mediaAppKey: String? = null,
+                   mediaKeepWhilePlaying: Boolean = true,
+                   dismissResistance: Int = 75,
+                   dismissThresholdDp: Int = 72,
+                   mediaStyleJson: String? = null,
                    clockAppKey: String? = null, allowHapticFeedback: Boolean = true,
                    weatherEnabled: Boolean = false,
                    weatherForecastDays: Int = 7, iconPackPackagesJson: String? = null,
@@ -144,6 +181,7 @@ data class GraceHomeSettings(
                    graceButtonJson: String? = null,
                    fontLibraryJson: String? = null,
                    fontColorsJson: String? = null,
+                   fontShadowJson: String? = null,
                    workProfileJson: String? = null,
                    appFontId: String? = null,
                    iconDesignJson: String? = null,
@@ -151,7 +189,15 @@ data class GraceHomeSettings(
                    themeColor: Int = LauncherSettings.DEFAULT_THEME_COLOR,
                    paletteStyleName: String? = null,
                    darkModeName: String? = null,
-                   amoledMode: Boolean = false) = GraceHomeSettings(
+                   amoledMode: Boolean = false,
+                   rememberScreenPosition: Boolean = false,
+                   // ---- 遗留 5 落点补齐（第 ④ 落点：decode 入参）----
+                   allowScreenRotation: Boolean = true,
+                   weatherLocationId: String? = null,
+                   weatherConnectionJson: String? = null,
+                   agendaAppearanceJson: String? = null,
+                   applyFontToSettings: Boolean = true,
+                   preferNonAccessibility: Boolean = false) = GraceHomeSettings(
             clockEnabled = clockEnabled,
             clockStyle = ClockStyle.decode(clockStyleJson),
             hideFavoriteNames = hideFavoriteNames,
@@ -166,6 +212,10 @@ data class GraceHomeSettings(
             mediaPlayer = mediaPlayer,
             mediaAlwaysVisible = mediaAlwaysVisible,
             mediaAppKey = mediaAppKey,
+            mediaKeepWhilePlaying = mediaKeepWhilePlaying,
+            dismissResistance = dismissResistance.coerceIn(0, 90),
+            dismissThresholdDp = dismissThresholdDp.coerceIn(24, 160),
+            mediaStyle = MediaPlayerStyle.decode(mediaStyleJson),
             clockAppKey = clockAppKey,
             allowHapticFeedback = allowHapticFeedback,
             weatherEnabled = weatherEnabled,
@@ -184,6 +234,7 @@ data class GraceHomeSettings(
             graceButton = GraceButtonSettings.decode(graceButtonJson),
             fontLibrary = FontLibrary.decode(fontLibraryJson),
             fontColors = FontColors.decode(fontColorsJson),
+            fontShadow = FontShadow.decode(fontShadowJson),
             workProfile = ProfileSettings.decode(workProfileJson, ProfileSettings.workDefaults()),
             appFontId = appFontId,
             iconDesign = iconDesignJson?.let(ItemIcon::decode),
@@ -192,6 +243,14 @@ data class GraceHomeSettings(
             paletteStyle = decodePaletteStyle(paletteStyleName.orEmpty()),
             darkMode = ThemeMode.entries.firstOrNull { it.name == darkModeName } ?: ThemeMode.System,
             amoledMode = amoledMode,
+            rememberScreenPosition = rememberScreenPosition,
+            // ---- 遗留 5 落点补齐（第 ④ 落点：decode 构造）----
+            allowScreenRotation = allowScreenRotation,
+            weatherLocationId = weatherLocationId,
+            weatherConnection = WeatherConnectionPreferences.decode(weatherConnectionJson),
+            agendaAppearance = AgendaAppearance.decode(agendaAppearanceJson),
+            applyFontToSettings = applyFontToSettings,
+            preferNonAccessibility = preferNonAccessibility,
         )
 
         /** 原版 LauncherSettingsRepository.settingsJson 同构：字符串列表 JSON。 */
@@ -225,6 +284,10 @@ class GraceHomeSettingsStore(context: Context) {
         mediaPlayer = preferences.getBoolean(KEY_MEDIA_PLAYER, true),
         mediaAlwaysVisible = preferences.getBoolean(KEY_MEDIA_ALWAYS, false),
         mediaAppKey = preferences.getString(KEY_MEDIA_APP, null),
+        mediaKeepWhilePlaying = preferences.getBoolean(KEY_MEDIA_KEEP_WHILE_PLAYING, true),
+        dismissResistance = preferences.getInt(KEY_DISMISS_RESISTANCE, 75),
+        dismissThresholdDp = preferences.getInt(KEY_DISMISS_THRESHOLD_DP, 72),
+        mediaStyleJson = preferences.getString(KEY_MEDIA_STYLE, null),
         clockAppKey = preferences.getString(KEY_CLOCK_APP, null),
         allowHapticFeedback = preferences.getBoolean(KEY_ALLOW_HAPTIC, true),
         weatherEnabled = preferences.getBoolean(KEY_WEATHER_ENABLED, false),
@@ -243,6 +306,7 @@ class GraceHomeSettingsStore(context: Context) {
         graceButtonJson = preferences.getString(KEY_GRACE_BUTTON, null),
         fontLibraryJson = preferences.getString(KEY_FONT_LIBRARY, null),
         fontColorsJson = preferences.getString(KEY_FONT_COLORS, null),
+        fontShadowJson = preferences.getString(KEY_FONT_SHADOW, null),
         workProfileJson = preferences.getString(KEY_WORK_PROFILE, null),
         // 审计修缮（2026-10-16）：补齐 SP 降级路径缺失的 6 个外观字段 —— 此前 DB
         // 初始化失败降级 SP 时这 6 项静默回默认值。
@@ -252,6 +316,14 @@ class GraceHomeSettingsStore(context: Context) {
         themeColor = preferences.getInt(KEY_THEME_COLOR, LauncherSettings.DEFAULT_THEME_COLOR),
         darkModeName = preferences.getString(KEY_DARK_MODE, null),
         amoledMode = preferences.getBoolean(KEY_AMOLED, false),
+        rememberScreenPosition = preferences.getBoolean(KEY_REMEMBER_SCREEN_POSITION, false),
+        // ---- 遗留 5 落点补齐（第 ④ 落点：SP load）----
+        allowScreenRotation = preferences.getBoolean(KEY_ALLOW_SCREEN_ROTATION, true),
+        weatherLocationId = preferences.getString(KEY_WEATHER_LOCATION_ID, null),
+        weatherConnectionJson = preferences.getString(KEY_WEATHER_CONNECTION, null),
+        agendaAppearanceJson = preferences.getString(KEY_AGENDA_APPEARANCE, null),
+        applyFontToSettings = preferences.getBoolean(KEY_APPLY_FONT_TO_SETTINGS, true),
+        preferNonAccessibility = preferences.getBoolean(KEY_PREFER_NON_ACCESSIBILITY, false),
     )
 
     fun save(settings: GraceHomeSettings) = preferences.edit {
@@ -270,6 +342,10 @@ class GraceHomeSettingsStore(context: Context) {
         putBoolean(KEY_MEDIA_ALWAYS, settings.mediaAlwaysVisible)
         // putString(key, null) = 移除语义（读侧 getString 回 null = 默认行为）
         putString(KEY_MEDIA_APP, settings.mediaAppKey)
+        putBoolean(KEY_MEDIA_KEEP_WHILE_PLAYING, settings.mediaKeepWhilePlaying)
+        putInt(KEY_DISMISS_RESISTANCE, settings.dismissResistance)
+        putInt(KEY_DISMISS_THRESHOLD_DP, settings.dismissThresholdDp)
+        putString(KEY_MEDIA_STYLE, settings.mediaStyle.encode())
         putString(KEY_CLOCK_APP, settings.clockAppKey)
         putBoolean(KEY_ALLOW_HAPTIC, settings.allowHapticFeedback)
         putBoolean(KEY_WEATHER_ENABLED, settings.weatherEnabled)
@@ -288,6 +364,7 @@ class GraceHomeSettingsStore(context: Context) {
         putString(KEY_GRACE_BUTTON, settings.graceButton.encode())
         putString(KEY_FONT_LIBRARY, settings.fontLibrary.encode())
         putString(KEY_FONT_COLORS, settings.fontColors.encode())
+        putString(KEY_FONT_SHADOW, settings.fontShadow.encode())
         putString(KEY_WORK_PROFILE, settings.workProfile.encode())
         // 审计修缮（2026-10-16）：SP 降级路径补齐 6 个外观字段（与 load 对称）
         putString(KEY_APP_FONT_ID, settings.appFontId)
@@ -296,6 +373,15 @@ class GraceHomeSettingsStore(context: Context) {
         putInt(KEY_THEME_COLOR, settings.themeColor)
         putString(KEY_DARK_MODE, settings.darkMode.name)
         putBoolean(KEY_AMOLED, settings.amoledMode)
+        putBoolean(KEY_REMEMBER_SCREEN_POSITION, settings.rememberScreenPosition)
+        // ---- 遗留 5 落点补齐（第 ④ 落点：SP save）----
+        putBoolean(KEY_ALLOW_SCREEN_ROTATION, settings.allowScreenRotation)
+        // putString(key, null) = 移除语义（读侧 getString 回 null = 默认行为）
+        putString(KEY_WEATHER_LOCATION_ID, settings.weatherLocationId)
+        putString(KEY_WEATHER_CONNECTION, settings.weatherConnection.encode())
+        putString(KEY_AGENDA_APPEARANCE, settings.agendaAppearance.encode())
+        putBoolean(KEY_APPLY_FONT_TO_SETTINGS, settings.applyFontToSettings)
+        putBoolean(KEY_PREFER_NON_ACCESSIBILITY, settings.preferNonAccessibility)
     }
 
     private companion object {
@@ -311,6 +397,10 @@ class GraceHomeSettingsStore(context: Context) {
         const val KEY_MEDIA_PLAYER = "media_player"
         const val KEY_MEDIA_ALWAYS = "media_always_visible"
         const val KEY_MEDIA_APP = "media_app_key"
+        const val KEY_MEDIA_KEEP_WHILE_PLAYING = "media_keep_while_playing"
+        const val KEY_DISMISS_RESISTANCE = "dismiss_resistance"
+        const val KEY_DISMISS_THRESHOLD_DP = "dismiss_threshold_dp"
+        const val KEY_MEDIA_STYLE = "media_style_json"
         const val KEY_CLOCK_APP = "clock_app_key"
         const val KEY_ALLOW_HAPTIC = "allow_haptic_feedback"
         const val KEY_WEATHER_ENABLED = "weather_enabled"
@@ -329,6 +419,7 @@ class GraceHomeSettingsStore(context: Context) {
         const val KEY_GRACE_BUTTON = "grace_button"
         const val KEY_FONT_LIBRARY = "font_library"
         const val KEY_FONT_COLORS = "font_colors"
+        const val KEY_FONT_SHADOW = "font_shadow"
         const val KEY_CALENDAR_PREFERENCES = "calendar_preferences"
         const val KEY_APP_CATEGORIES = "app_categories"
         const val KEY_DIGITAL_WELLBEING = "digital_wellbeing"
@@ -339,5 +430,13 @@ class GraceHomeSettingsStore(context: Context) {
         const val KEY_THEME_COLOR = "theme_color"
         const val KEY_DARK_MODE = "dark_mode"
         const val KEY_AMOLED = "amoled_mode"
+        const val KEY_REMEMBER_SCREEN_POSITION = "remember_screen_position"
+        // ---- 遗留 5 落点补齐（第 ④ 落点：SP KEY，键名对齐 entity 列名）----
+        const val KEY_ALLOW_SCREEN_ROTATION = "allow_screen_rotation"
+        const val KEY_WEATHER_LOCATION_ID = "weather_location_id"
+        const val KEY_WEATHER_CONNECTION = "weather_connection_json"
+        const val KEY_AGENDA_APPEARANCE = "agenda_appearance_json"
+        const val KEY_APPLY_FONT_TO_SETTINGS = "apply_font_to_settings"
+        const val KEY_PREFER_NON_ACCESSIBILITY = "prefer_non_accessibility"
     }
 }

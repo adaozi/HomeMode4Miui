@@ -32,7 +32,9 @@ internal fun ShortcutsFoldersSettingsScreen(uiState: LauncherUiState, actions: L
     fun update(change: (ShortcutsFoldersSettings) -> ShortcutsFoldersSettings) =
         actions.updateSettings { it.copy(shortcutsFolders = change(it.shortcutsFolders)) }
 
-    SettingsScaffold(stringResource(R.string.shortcuts_folders_title), "shortcuts_folders_settings", onBack) { padding ->
+    // 上游 v1.2.4（P12）：页标题对齐上游 —— 上游用 popups_title（shortcuts_folders_title
+    // 在上游是 ProductivitySettings 里该行的 summary 文案，不是页标题）。
+    SettingsScaffold(stringResource(R.string.popups_title), "shortcuts_folders_settings", onBack) { padding ->
         SettingsList(padding) {
             item {
                 SettingsFeatureBanner(stringResource(R.string.shortcuts_folders_enable), settings.enabled, "shortcuts_folders_enabled") { value ->
@@ -60,6 +62,69 @@ internal fun ShortcutsFoldersSettingsScreen(uiState: LauncherUiState, actions: L
                 NotificationDisplayItem(stringResource(R.string.popup_normal_notifications),
                     settings.normalNotifications, settings.enabled, 2, "popup_normal") { mode ->
                     update { it.copy(normalNotifications = mode) }
+                }
+            }
+            // 装机实测（2026-12-08）：抽屉行内通知预览的策略「找不到设置的地方」。
+            // 字段与文案早已在仓（data/ShortcutsFoldersSettings.kt 的
+            // singleLineNotificationPreviews / multipleAppNotificationPreviews，
+            // D11 批已补；strings popup_single_line_previews / popup_multiple_app_previews
+            // 均已存在），消费侧也已在（LauncherUiState.previewNotifications →
+            // multipleAppNotificationPreviews），**唯独设置页没有任何入口**。
+            // 二者都走 shortcutsFoldersJson（JSON 列），5 落点自动通，无需 Room 迁移。
+            // 上游 v1.3.1 把这两项放在 NotificationAppearanceSettings（依赖
+            // NotificationIndicator/IndicatorStyle/NotificationTextLocation 等模块没有的
+            // 类型），本仓按契约 M3 在既有弹层设置页补语义等价入口。
+            item { SettingsHeading(stringResource(R.string.grace_popup_notification_previews_heading)) }
+            item {
+                SettingsToggleItem(stringResource(R.string.popup_single_line_previews),
+                    stringResource(R.string.popup_single_line_previews_summary),
+                    settings.singleLineNotificationPreviews, 0, 2, "popup_single_line_previews",
+                    enabled = settings.enabled) { value ->
+                    update { it.copy(singleLineNotificationPreviews = value) }
+                }
+            }
+            item {
+                SettingsToggleItem(stringResource(R.string.popup_multiple_app_previews),
+                    stringResource(R.string.popup_multiple_app_previews_summary),
+                    settings.multipleAppNotificationPreviews, 1, 2, "popup_multiple_app_previews",
+                    enabled = settings.enabled) { value ->
+                    update { it.copy(multipleAppNotificationPreviews = value) }
+                }
+            }
+            // G-11①（2026-12-20）：通知动作四开关此前只有数据字段与 JSON 桥接、无任何 UI 入口
+            // （上游 NotificationAppearanceSettings 中承载；模块按 M3 在既有弹层设置页补
+            // 语义等价入口）。字段已走 shortcutsFoldersJson 5 落点，无需 Room 迁移。
+            item { SettingsHeading(stringResource(R.string.grace_popup_notification_actions_heading)) }
+            item {
+                SettingsToggleItem(stringResource(R.string.grace_popup_notification_actions),
+                    stringResource(R.string.grace_popup_notification_actions_summary),
+                    settings.notificationActions, 0, 4, "popup_notification_actions",
+                    enabled = settings.enabled) { value ->
+                    update { it.copy(notificationActions = value) }
+                }
+            }
+            item {
+                SettingsToggleItem(stringResource(R.string.grace_popup_notification_direct_reply),
+                    stringResource(R.string.grace_popup_notification_direct_reply_summary),
+                    settings.notificationDirectReply, 1, 4, "popup_notification_direct_reply",
+                    enabled = settings.enabled && settings.notificationActions) { value ->
+                    update { it.copy(notificationDirectReply = value) }
+                }
+            }
+            item {
+                SettingsToggleItem(stringResource(R.string.grace_popup_notification_suggested_replies),
+                    stringResource(R.string.grace_popup_notification_suggested_replies_summary),
+                    settings.notificationSuggestedReplies, 2, 4, "popup_notification_suggested_replies",
+                    enabled = settings.enabled && settings.notificationActions) { value ->
+                    update { it.copy(notificationSuggestedReplies = value) }
+                }
+            }
+            item {
+                SettingsToggleItem(stringResource(R.string.grace_popup_notification_progress),
+                    stringResource(R.string.grace_popup_notification_progress_summary),
+                    settings.notificationProgress, 3, 4, "popup_notification_progress",
+                    enabled = settings.enabled) { value ->
+                    update { it.copy(notificationProgress = value) }
                 }
             }
         }

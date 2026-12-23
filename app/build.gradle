@@ -14,8 +14,8 @@ android {
         applicationId "com.homemode4miui"
         minSdk 33          // 与宿主一致（com.miui.home minSdk 33）
         targetSdk 34
-        versionCode 203
-        versionName "2.9.187-usage-via-module"
+        versionCode 206
+        versionName "2.9.190-font-resolve-retry"
     }
 
     sourceSets {
@@ -112,6 +112,12 @@ dependencies {
     implementation 'androidx.room:room-runtime:2.8.4'
     implementation 'androidx.room:room-ktx:2.8.4'   // withTransaction 扩展
     ksp 'androidx.room:room-compiler:2.8.4'
+
+    // ---- P8 媒体播放器（D9）：随机播放 / 多会话必需（User 2026-12-07 拍板）----
+    // 仅 media3-session（MediaShuffleController 用）；依赖隔离在音乐链路：
+    // MediaShuffleController 全部调用 runCatching 兜底，失败只降级为"无随机播放"，
+    // 绝不外溢到桌面主流程（契约 M7）。版本对齐 GraceLauncher-src/gradle/libs.versions.toml。
+    implementation 'androidx.media3:media3-session:1.11.1'
 
     // ---- 单元测试（v2.9.162 起）：设置行编解码护栏 ----
     // 为什么必须显式引 org.json：AGP 的 JVM 单测用 android.jar 的 stub 实现，

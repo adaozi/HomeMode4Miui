@@ -10,11 +10,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -30,7 +32,10 @@ import com.galaxyrio.gracelauncher.ui.components.LauncherSymbol
 import com.galaxyrio.gracelauncher.ui.overlays.CategoryItemsEditor
 import com.galaxyrio.gracelauncher.ui.overlays.TextEntryDialog
 import java.util.Calendar
+import java.util.Locale
 import java.util.UUID
+import java.time.DayOfWeek
+import java.time.format.TextStyle
 
 
 @Composable
@@ -116,7 +121,10 @@ internal fun AppCategoryEditorSettings(categoryId: String?, uiState: LauncherUiS
             if (category.dynamicRule == CategoryDynamicRule.FrequentlyOpened) add("limit")
         }
         add("icon"); add("placement"); add("condition")
-        if (category.condition == CategoryCondition.Time) { add("start"); add("end") }
+        if (category.condition == CategoryCondition.Time) {
+            add("days"); add("allDay")
+            if (!category.allDay) { add("start"); add("end") }
+        }
     }
     val enabled = LocalSettingsStorageState.current.canEdit
     CategoryItemsEditor(category, uiState, actions, onBack) {
@@ -135,6 +143,15 @@ internal fun AppCategoryEditorSettings(categoryId: String?, uiState: LauncherUiS
                         "category_placement") { dialog = field }
                     "condition" -> SettingsActionItem(stringResource(R.string.app_category_condition), category.condition.label(), index, fields.size,
                         "category_condition") { dialog = field }
+                    "days" -> CategoryWeekdays(category.daysOfWeek, index, fields.size, enabled) { day, checked ->
+                        actions.updateAppCategory(category.id) {
+                            it.copy(daysOfWeek = if (checked) it.daysOfWeek + day else it.daysOfWeek - day)
+                        }
+                    }
+                    "allDay" -> SettingsToggleItem(stringResource(R.string.grace_app_category_all_day), null, category.allDay,
+                        index, fields.size, "category_all_day") { checked ->
+                        actions.updateAppCategory(category.id) { it.copy(allDay = checked) }
+                    }
                     "start", "end" -> SettingsActionItem(stringResource(if (field == "start") R.string.app_category_start else R.string.app_category_end),
                         formatTime(if (field == "start") category.startMinute else category.endMinute), index, fields.size,
                         "category_$field") { dialog = field }
@@ -221,6 +238,46 @@ internal fun AppCategoryEditorSettings(categoryId: String?, uiState: LauncherUiS
                 }
             }, dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.settings_cancel)) } })
     }
+}
+
+/**
+ * 上游 1.3.1（AppCategorySettings.kt:250 CategoryWeekdays）：类别「星期条件」选择行。
+ * 模块差异：上游用 ButtonGroup / customItem / animateWidth（M3 expressive 溢出菜单），
+ * 模块 material3 版本无该 API，改用与本文件「通知级别」同构的 Row + ToggleButton 连接形状。
+ */
+@Composable
+private fun CategoryWeekdays(selectedDays: Set<DayOfWeek>, index: Int, count: Int, enabled: Boolean,
+    onToggle: (DayOfWeek, Boolean) -> Unit) {
+    val locale = LocalConfiguration.current.locales[0]
+    val days = remember { listOf(DayOfWeek.SUNDAY) + DayOfWeek.entries.filterNot { it == DayOfWeek.SUNDAY } }
+    SegmentedListItem(
+        shapes = ListItemDefaults.segmentedShapes(index, count),
+        colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceBright),
+        modifier = Modifier.testTag("category_weekdays"),
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.grace_app_category_weekdays))
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                    days.forEachIndexed { buttonIndex, day ->
+                        ToggleButton(checked = day in selectedDays, enabled = enabled,
+                            onCheckedChange = { checked -> onToggle(day, checked) },
+                            shapes = when (buttonIndex) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                days.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                                .testTag("category_weekday:${day.name}")
+                                .semantics { contentDescription = day.getDisplayName(TextStyle.FULL, locale) },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)) {
+                            Text(day.getDisplayName(TextStyle.NARROW, Locale.US), maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable

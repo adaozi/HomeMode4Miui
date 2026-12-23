@@ -59,7 +59,9 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.indication
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.rememberUpdatedState
@@ -98,7 +101,9 @@ import com.galaxyrio.gracelauncher.data.HomeLayout
 import com.galaxyrio.gracelauncher.data.LauncherApp
 import com.galaxyrio.gracelauncher.data.LauncherFolder
 import com.galaxyrio.gracelauncher.data.ClockStyle
+import com.galaxyrio.gracelauncher.data.IconDesign
 import com.galaxyrio.gracelauncher.data.ListAppearance
+import com.galaxyrio.gracelauncher.data.MediaPlayerStyle
 import com.galaxyrio.gracelauncher.data.ShortcutsFoldersSettings
 import com.galaxyrio.gracelauncher.data.ScheduleEvent
 import com.galaxyrio.gracelauncher.data.nextVisibleEvent
@@ -106,6 +111,8 @@ import com.galaxyrio.gracelauncher.data.media.MediaCommand
 import com.galaxyrio.gracelauncher.data.media.NowPlaying
 import com.galaxyrio.gracelauncher.data.media.IdleMediaSessionId
 import com.galaxyrio.gracelauncher.data.notifications.AppNotification
+import com.galaxyrio.gracelauncher.data.tasks.TaskItem
+import com.galaxyrio.gracelauncher.data.tasks.TasksPreferences
 import com.galaxyrio.gracelauncher.ui.components.AppRowGestures
 import com.galaxyrio.gracelauncher.ui.components.AppStack
 import com.galaxyrio.gracelauncher.data.AppStackInset
@@ -129,8 +136,14 @@ import java.time.Instant
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 // perf3（功耗专项）：时钟 60s 循环 lifecycle-aware 化（桌面退后台挂起）
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.galaxyrio.gracelauncher.ui.HomeScrollPosition
+import com.galaxyrio.gracelauncher.ui.LocalHomeScrollPositionStore
+import com.galaxyrio.gracelauncher.ui.LocalRememberScreenPosition
 import kotlin.math.roundToInt
 import com.galaxyrio.gracelauncher.data.weather.WeatherCurrent
 import com.galaxyrio.gracelauncher.data.ClockColorPart
@@ -188,6 +201,19 @@ fun HomeScreen(
     onMediaCommand: (String, MediaCommand) -> Unit = { _, _ -> },
     onDismissMedia: (String, Long) -> Boolean = { _, _ -> false },
     mediaAlwaysVisible: Boolean = false,
+    // ---- P8 媒体 UI 接线（上游 v1.3.1 HomeScreen 媒体块 HomeMediaPlayer 参数）----
+    /** 播放中保持显示（下滑仅回弹不移除）。缺参数时恒读默认 true → 设置页开关失效。 */
+    mediaKeepWhilePlaying: Boolean = true,
+    /** 下滑关闭阻力 0..90。 */
+    dismissResistance: Int = 75,
+    /** 下滑关闭阈值 dp 24..160。 */
+    dismissThresholdDp: Int = 72,
+    /** 媒体组件样式（封面布局/信息行/控件；JSON 列 mediaStyleJson）。 */
+    mediaStyle: MediaPlayerStyle = MediaPlayerStyle(),
+    /** 封面形状/边框设计（settings.iconDesign?.design；null 时取默认 IconDesign）。 */
+    mediaIconDesign: IconDesign = IconDesign(),
+    /** 封面容器底色（专辑主色派生；null 回落 MaterialTheme.colorScheme.primaryContainer）。 */
+    mediaAlbumContainerColor: Color? = null,
     /** B6.3：包名 → 通知预览（favorites 行渲染首条）。 */
     notifications: Map<String, List<AppNotification>> = emptyMap(),
     /** B6.2：日程/天气头部开关面。 */
@@ -196,13 +222,24 @@ fun HomeScreen(
     showBatteryPercentage: Boolean = true,
     /** B6.2：日程事件（14 天窗口，CalendarRepository 宿主进程直读）。 */
     events: List<ScheduleEvent> = emptyList(),
+    /** 设置页 calendar.deprioritizeAllDay：关掉后日程按纯时间排序，全天事件不再置后。 */
+    deprioritizeAllDay: Boolean = true,
     /** B6.2：天气当前况（null = 未启用/未就绪）。 */
     weather: com.galaxyrio.gracelauncher.data.weather.WeatherCurrent? = null,
+    /** G-10（上游 1.3.1 HomeScreen usageText）：收藏行使用时长文本（app.key → 文本；空 = 不显示）。 */
+    usageLabels: Map<String, String> = emptyMap(),
+    /** G-16（上游 1.3.1 onContentTop）：把首页内容顶部位置回报给路由（alignWithHome 消费）。 */
+    onContentTop: (Dp) -> Unit = {},
+    /** G-1（2026-12-20）：Tasks.org 任务（上游 HomeScreen.kt:374-376 同构；时钟区任务行）。 */
+    tasks: List<TaskItem> = emptyList(),
+    showTasks: Boolean = false,
+    taskPreferences: TasksPreferences = TasksPreferences(),
+    onTaskClick: (TaskItem) -> Unit = {},
 ) {
     // perf3 公共组件（v2.9.41）：60s 节拍收敛到 rememberMinuteTick（语义同原 perf3 改造，
     // repeatOnLifecycle(STARTED)；宿主生命周期同步链路 hook 5b → onHomePaused 推 STOP）
     val now = rememberMinuteTick()
-    val event = if (calendarAgenda) nextVisibleEvent(events, now) else null
+    val event = if (calendarAgenda) nextVisibleEvent(events, now, deprioritizeAllDay = deprioritizeAllDay) else null
     var idleMediaDismissed by rememberSaveable(mediaAlwaysVisible) { mutableStateOf(false) }
     LaunchedEffect(homeMedia?.sessionId, homeMedia?.revision) {
         if (homeMedia != null) idleMediaDismissed = false
@@ -214,6 +251,37 @@ fun HomeScreen(
         playing = false, canToggle = true, canPrevious = false, canNext = false,
     ) else null
     val listState = rememberLazyListState()
+    // 记住桌面位置（上游 ScreenPositionEffect 适配）：本模块无 LauncherScreen 分页，
+    // "位置" = LazyColumn 的 firstVisibleItemIndex + scrollOffset。退桌面落宿主 SP，
+    // 回桌面时 rememberScreenPosition=false 恒回第一页，true 恢复锚点。
+    val rememberPosition = LocalRememberScreenPosition.current
+    val scrollStore = LocalHomeScrollPositionStore.current
+    val latestRememberPosition by rememberUpdatedState(rememberPosition)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scrollScope = rememberCoroutineScope()
+    DisposableEffect(lifecycleOwner, listState) {
+        var leftHome = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    leftHome = true
+                    scrollStore?.write(
+                        HomeScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset))
+                }
+                Lifecycle.Event.ON_START -> if (leftHome) {
+                    leftHome = false
+                    val restored = if (latestRememberPosition) scrollStore?.read() else null
+                    scrollScope.launch {
+                        if (restored != null) listState.scrollToItem(restored.index, restored.offset)
+                        else listState.scrollToItem(0)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val hostedWidget = if (homeLayout.hasWidget) rememberHostedWidget(homeLayout) else null
     var topOffset by remember(homeLayout.topOffsetDp) { mutableFloatStateOf(homeLayout.topOffsetDp) }
     var widgetHeight by remember(homeLayout.widgetId, homeLayout.widgetHeightDp) { mutableFloatStateOf(homeLayout.widgetHeightDp.toFloat()) }
@@ -267,6 +335,10 @@ fun HomeScreen(
     val anchorOffset = with(density) { anchorOffsetPx.toDp() }
     val maximumTop = (availableHeight - anchorOffset - 56.dp).coerceAtLeast(minimumTop)
     val resolvedTop = (topSpace + topOffset.dp).coerceIn(minimumTop, maximumTop)
+    // G-16（上游 1.3.1 HomeScreen:315-319 同构）：首页内容顶部位置回报（仅布局稳定后；
+    // 路由侧仅在 appList.alignWithHome=true 时用于抽屉起始高度，默认 false 零影响）。
+    val latestContentTop by rememberUpdatedState(onContentTop)
+    SideEffect { if (!editingLayout) latestContentTop(resolvedTop) }
     val minWidgetHeight = hostedWidget?.minHeight ?: 0
     val maximumWidgetHeight = minOf(hostedWidget?.maxHeight ?: 0,
         (availableHeight - minimumTop - headerHeight - 56.dp).value.toInt()).coerceAtLeast(minWidgetHeight)
@@ -356,6 +428,11 @@ fun HomeScreen(
                             showBattery = showBatteryPercentage,
                             weather = weather,
                             onWeatherClick = onWeatherClick,
+                            // G-1：Tasks.org 任务行（上游 HomeScreen.kt:374-376 逐参对齐）
+                            tasks = tasks,
+                            showTasks = showTasks,
+                            taskPreferences = taskPreferences,
+                            onTaskClick = onTaskClick,
                             modifier = Modifier.fillMaxWidth().onSizeChanged { headerHeightPx = it.height },
                         )
                         Spacer(Modifier.height(2.dp))
@@ -378,10 +455,17 @@ fun HomeScreen(
                     GraceWidget.Media.key -> {
                         val session = media
                         if (session != null) {
-                            HomeMediaPlayer(session, onMediaCommand, onDismiss = { id, revision ->
-                                if (id == IdleMediaSessionId) { idleMediaDismissed = true; true }
-                                else onDismissMedia(id, revision).also { if (it) idleMediaDismissed = true }
-                            })
+                            HomeMediaPlayer(session, onMediaCommand,
+                                keepWhilePlaying = mediaKeepWhilePlaying,
+                                dismissResistance = dismissResistance,
+                                dismissThresholdDp = dismissThresholdDp,
+                                style = mediaStyle,
+                                iconDesign = mediaIconDesign,
+                                albumContainerColor = mediaAlbumContainerColor,
+                                onDismiss = { id, revision ->
+                                    if (id == IdleMediaSessionId) { idleMediaDismissed = true; true }
+                                    else onDismissMedia(id, revision).also { if (it) idleMediaDismissed = true }
+                                })
                             Spacer(Modifier.height(2.dp))
                         }
                     }
@@ -390,7 +474,23 @@ fun HomeScreen(
                         if (hosted != null && blockKey == "widget:${homeLayout.widgetId}") {
                             HomeWidget(homeLayout, hosted, resolvedWidgetHeight, editingLayout,
                                 enabled = widgetInputEnabled, hapticsEnabled = allowHapticFeedback,
-                                onLongPress = onCustomWidgetMenu)
+                                onLongPress = onCustomWidgetMenu,
+                                // 上游 HomeScreen:426-429 拖拽槽接线：仅编辑态挂接，正常态保持 null
+                                // 以免拦截 RemoteViews 内部按钮/列表触摸。HomeWidget 在 editing=true
+                                // 时 host view 输入关闭，实际拖拽仍由外层 blockReorder pointerInput 完成；
+                                // 这里提供同语义回调入口，全部 runCatching 兜底（契约 M7）。
+                                onDragStart = if (editingLayout) ({ _, _ ->
+                                    runCatching { blockReorder.start(blockKey) }
+                                        .onFailure { android.util.Log.e("HomeWidgetDrag", "start failed", it) }
+                                }) else null,
+                                onDrag = if (editingLayout) ({ _, dy ->
+                                    runCatching { blockReorder.drag(dy) }
+                                        .onFailure { android.util.Log.e("HomeWidgetDrag", "drag failed", it) }
+                                }) else null,
+                                onDragEnd = if (editingLayout) ({ cancelled ->
+                                    runCatching { blockReorder.finish(cancelled) }
+                                        .onFailure { android.util.Log.e("HomeWidgetDrag", "finish failed", it) }
+                                }) else null)
                             Spacer(Modifier.height(2.dp))
                         }
                     }
@@ -428,6 +528,8 @@ fun HomeScreen(
                     .filter { shortcutsFolders.showsNotification(it.silent, expanded = false) }
                     .firstOrNull().takeUnless { app.shortcut != null || app.user != null || app.folderId != null },
                 showLabel = listAppearance.showNames(favorites = true),
+                // G-10：favoriteUsageLabel 已在 Route 侧按 uiState 逐项计算（null 时渲染与旧版一致）
+                usageText = usageLabels[app.key],
             )
         }
     }

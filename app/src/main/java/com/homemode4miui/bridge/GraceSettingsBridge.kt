@@ -46,8 +46,10 @@ import com.galaxyrio.gracelauncher.data.AppCategory
 import com.galaxyrio.gracelauncher.data.CalendarPreferences
 import com.galaxyrio.gracelauncher.data.DigitalWellbeingSettings
 import com.galaxyrio.gracelauncher.data.FontColors
+import com.galaxyrio.gracelauncher.data.FontShadow
 import com.galaxyrio.gracelauncher.data.MediaPlayerStyle
 import com.galaxyrio.gracelauncher.data.WidgetScreenSettings
+import com.galaxyrio.gracelauncher.ui.ScheduleStatus
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -102,6 +104,15 @@ object GraceSettingsBridge {
         // （宿主缺文件时 FontBridgePull 走 binder 流式传输；v2.9.66 的分片广播方案实测
         // 被 MIUI 广播抑制吞掉 76 发 4 收，弃用）。此命令仅剩删除同步（单广播无风暴面）。
         const val FONT_DELETE = "settings_font_delete"           // ARG1=id（宿主侧副本同步删除）
+        // G7（7 项 action）：日程外观页「放弃更改」需删除宿主 app_popups 里的
+        // AgendaWidgetDraftKey 草稿行（SAVE_POPUP 会保留 widget 项，无法清空）。
+        const val DISCARD_AGENDA_WIDGET_DRAFT = "settings_discard_agenda_widget_draft"
+        // G-5（v1.2.4 上游 saveAgendaAppearance 同构）：日程外观 + 面板 widget 草稿原子提交。
+        // EXTRA_JSON = {"agendaAppearanceJson": AgendaAppearance.encode(),
+        //               "widgetJson": HomeLayout.encode() | null}
+        // 宿主在同一 Room 事务里更新外观、写/删 AgendaWidgetKey、删 AgendaWidgetDraftKey，
+        // 并回收不再被任何弹层/首页引用的 widgetId（HomeWidgetHost.deleteAppWidgetId）。
+        const val SAVE_AGENDA_APPEARANCE = "settings_save_agenda_appearance"
     }
 
     /** wipe 回执（宿主 → 模块）：EXTRA_OK = 数据层清除是否成功（进程随后自杀重启）。 */
@@ -158,6 +169,7 @@ object GraceSettingsBridge {
         .put("showBatteryPercentage", s.showBatteryPercentage)
         .put("allowHapticFeedback", s.allowHapticFeedback)
         .put("allowScreenRotation", s.allowScreenRotation)
+        .put("rememberScreenPosition", s.rememberScreenPosition)
         .put("useDynamicColors", s.useDynamicColors)
         .put("themeColor", s.themeColor)
         .put("paletteStyle", s.paletteStyle.name)
@@ -196,6 +208,7 @@ object GraceSettingsBridge {
         .put("homeGesturesJson", s.homeGestures.encode())
         .put("fontLibraryJson", s.fontLibrary.encode())
         .put("fontColorsJson", s.fontColors.encode())
+        .put("fontShadowJson", s.fontShadow.encode())
         .put("listAppearanceJson", s.listAppearance.encode())
         .put("shortcutsFoldersJson", s.shortcutsFolders.encode())
         .put("searchJson", s.search.encode())
@@ -214,6 +227,7 @@ object GraceSettingsBridge {
         showBatteryPercentage = v.optBoolean("showBatteryPercentage", true),
         allowHapticFeedback = v.optBoolean("allowHapticFeedback", true),
         allowScreenRotation = v.optBoolean("allowScreenRotation", true),
+        rememberScreenPosition = v.optBoolean("rememberScreenPosition", false),
         useDynamicColors = v.optBoolean("useDynamicColors", true),
         themeColor = v.optInt("themeColor", com.galaxyrio.gracelauncher.data.LauncherSettings.DEFAULT_THEME_COLOR),
         paletteStyle = com.galaxyrio.gracelauncher.data.decodePaletteStyle(v.optString("paletteStyle")),
@@ -252,6 +266,7 @@ object GraceSettingsBridge {
         homeGestures = GraceButtonSettings.decode(v.opt("homeGesturesJson") as? String, GraceButtonSettings.homeDefaults()),
         fontLibrary = FontLibrary.decode(v.opt("fontLibraryJson") as? String, v.opt("appFontId") as? String),
         fontColors = FontColors.decode(v.opt("fontColorsJson") as? String),
+        fontShadow = FontShadow.decode(v.opt("fontShadowJson") as? String),
         listAppearance = ListAppearance.decode(v.opt("listAppearanceJson") as? String, v.optBoolean("hideFavoriteNames", false)),
         shortcutsFolders = ShortcutsFoldersSettings.decode(v.opt("shortcutsFoldersJson") as? String),
         search = SearchSettings.decode(v.opt("searchJson") as? String),
@@ -305,6 +320,7 @@ object GraceSettingsBridge {
         if (delta.has("showBatteryPercentage")) set { it.copy(showBatteryPercentage = delta.getBoolean("showBatteryPercentage")) }
         if (delta.has("allowHapticFeedback")) set { it.copy(allowHapticFeedback = delta.getBoolean("allowHapticFeedback")) }
         if (delta.has("allowScreenRotation")) set { it.copy(allowScreenRotation = delta.getBoolean("allowScreenRotation")) }
+        if (delta.has("rememberScreenPosition")) set { it.copy(rememberScreenPosition = delta.getBoolean("rememberScreenPosition")) }
         if (delta.has("useDynamicColors")) set { it.copy(useDynamicColors = delta.getBoolean("useDynamicColors")) }
         if (delta.has("themeColor")) set { it.copy(themeColor = delta.getInt("themeColor")) }
         if (delta.has("paletteStyle")) set { it.copy(paletteStyle = com.galaxyrio.gracelauncher.data.decodePaletteStyle(delta.getString("paletteStyle"))) }
@@ -343,6 +359,7 @@ object GraceSettingsBridge {
         if (delta.has("homeGesturesJson")) set { it.copy(homeGestures = GraceButtonSettings.decode(delta.optString("homeGesturesJson"), GraceButtonSettings.homeDefaults())) }
         if (delta.has("fontLibraryJson")) set { it.copy(fontLibrary = FontLibrary.decode(delta.optString("fontLibraryJson"), it.appFontId)) }
         if (delta.has("fontColorsJson")) set { it.copy(fontColors = FontColors.decode(delta.optString("fontColorsJson"))) }
+        if (delta.has("fontShadowJson")) set { it.copy(fontShadow = FontShadow.decode(delta.optString("fontShadowJson"))) }
         if (delta.has("listAppearanceJson")) set { it.copy(listAppearance = ListAppearance.decode(delta.optString("listAppearanceJson"), it.hideFavoriteNames)) }
         if (delta.has("shortcutsFoldersJson")) set { it.copy(shortcutsFolders = ShortcutsFoldersSettings.decode(delta.optString("shortcutsFoldersJson"))) }
         if (delta.has("searchJson")) set { it.copy(search = SearchSettings.decode(delta.optString("searchJson"))) }
@@ -393,6 +410,15 @@ object GraceSettingsBridge {
          * 被白名单拒绝，只能随本快照回带。null = 宿主尚无天气数据。
          */
         val weatherJson: String? = null,
+        /**
+         * 日历源列表：读取已上移宿主进程（com.miui.home 自身持有 READ_CALENDAR，
+         * 是 CalendarProvider 白名单内调用方），模块 App 进程不声明该权限，
+         * 故「选择日历」页只能随本快照回带，与天气同模式。
+         * 空列表必须结合 calendarSourcesStatus 判语义，禁止静默当作「无日历」（契约 G4）。
+         */
+        val calendarSources: List<CalendarSourceWire> = emptyList(),
+        /** 日历源读取状态：显式枚举，未知/缺字段一律 Error，禁止默认 Ready。 */
+        val calendarSourcesStatus: ScheduleStatus = ScheduleStatus.Error,
         /** 已落库标志：false = 宿主引擎不可达（第四模式未挂载），设置页只读。 */
         val ok: Boolean = true,
         /**
@@ -409,6 +435,16 @@ object GraceSettingsBridge {
 
     /** 应用清单单项（LauncherApp 跨桥裁剪版：位图/组件对象不可序列化）。 */
     data class AppWire(val component: String, val label: String, val serial: Long? = null)
+
+    /** CalendarSource 跨桥裁剪版（宿主进程读出，设置页映射回模块数据类）。 */
+    data class CalendarSourceWire(
+        val id: Long,
+        val name: String,
+        val accountName: String,
+        val accountType: String,
+        val color: Int?,
+        val visible: Boolean,
+    )
 
     /** PrivateSpaceState 跨桥裁剪版（UserHandle 不可序列化，user=null 语义 = 未知）。 */
     data class PrivateSpaceWire(
@@ -445,6 +481,16 @@ object GraceSettingsBridge {
             .put("accessible", p.accessible).put("revision", p.revision).put("lockVersion", p.lockVersion) }
             ?: JSONObject.NULL)
         .put("wthr", s.weatherJson ?: JSONObject.NULL)
+        // 日历源（宿主进程直读 Calendars 表；模块进程无 READ_CALENDAR，不直读 provider）
+        .put("cals", JSONArray().apply {
+            s.calendarSources.forEach { c ->
+                put(JSONObject()
+                    .put("i", c.id).put("n", c.name)
+                    .put("an", c.accountName).put("at", c.accountType)
+                    .put("co", c.color ?: JSONObject.NULL).put("v", c.visible))
+            }
+        })
+        .put("calsStatus", s.calendarSourcesStatus.name)
         .put("apps", JSONArray().apply {
             s.appCatalog.forEach { a ->
                 put(JSONObject().put("c", a.component).put("l", a.label)
@@ -502,6 +548,25 @@ object GraceSettingsBridge {
                 revision = p.optInt("revision"), lockVersion = p.optInt("lockVersion"),
             ) },
             weatherJson = v.optString("wthr").takeIf(String::isNotBlank),
+            calendarSources = v.optJSONArray("cals")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    runCatching {
+                        val c = arr.getJSONObject(i)
+                        CalendarSourceWire(
+                            id = c.optLong("i"),
+                            name = c.optString("n"),
+                            accountName = c.optString("an"),
+                            accountType = c.optString("at"),
+                            color = (c.opt("co") as? Number)?.toInt(),
+                            visible = c.optBoolean("v"),
+                        ).takeIf { it.name.isNotBlank() || it.accountName.isNotBlank() }
+                    }.getOrNull()
+                }
+            } ?: emptyList(),
+            // 缺字段/未知枚举一律 Error（G4）：旧宿主快照不能伪装成「有权限但零日历」。
+            calendarSourcesStatus = runCatching {
+                ScheduleStatus.valueOf(v.optString("calsStatus"))
+            }.getOrNull() ?: ScheduleStatus.Error,
             appCatalog = v.optJSONArray("apps")?.let { arr ->
                 (0 until arr.length()).mapNotNull { i ->
                     runCatching {

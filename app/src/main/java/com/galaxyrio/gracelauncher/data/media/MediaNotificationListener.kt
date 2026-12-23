@@ -125,6 +125,13 @@ class MediaNotificationListener : NotificationListenerService() {
         mediaNotifications.disconnected()
         appNotifications.disconnected(keepDisplay = keep)
         com.homemode4miui.bridge.GraceBridgeEngine.onListenerDisconnected()
+        // D8-0（F9）：授权被撤销（keep=false）= 快照真正失效 → 主动下发空通知快照，
+        // 否则宿主无法感知"快照已过期"，会继续显示陈旧通知。
+        // keep=true（授权仍在的 MIUI 省电解绑）**不发**：notif-churn hotfix 的语义是
+        // 通知本体仍在系统状态栏，桌面不清行；notif7 自愈链会重绑并用系统真值校正。
+        if (!keep) {
+            com.homemode4miui.bridge.GraceBridgeEngine.publishEmptyNotifications()
+        }
     }
     override fun onDestroy() {
         mediaNotifications.disconnected()

@@ -1,17 +1,14 @@
 package com.galaxyrio.gracelauncher.ui.weather
 
 import android.text.format.DateFormat
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -47,7 +44,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,12 +64,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import com.galaxyrio.gracelauncher.data.ClockWeather
 import com.galaxyrio.gracelauncher.data.ClockWeatherField
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 
 /** The header uses the same availability rules as the rendered row, including metadata-only choices. */
 fun hasHomeWeatherContent(
@@ -403,106 +393,3 @@ internal fun weatherDescription(condition: WeatherCondition, supplied: String?):
         WeatherCondition.Sleet -> R.string.weather_sleet
         WeatherCondition.Unknown -> R.string.weather_unknown
     })
-
-// ---- 上游 1.2.0 兼容渲染（1.2.4 删除，AgendaSheet 仍消费；P5 切 AgendaPanel 后移除）----
-@Composable
-fun DailyWeather(
-    day: WeatherDay?,
-    current: WeatherCurrent?,
-    modifier: Modifier = Modifier,
-) {
-    if (day == null && current == null) return
-    val condition = day?.condition ?: current!!.condition
-    val description = weatherDescription(condition, day?.description ?: current?.description)
-    val high = day?.high
-    val low = day?.low
-    val summary = if (high != null || low != null) {
-        stringResource(R.string.weather_daily_description, description, high.readableTemperature(), low.readableTemperature())
-    } else {
-        stringResource(R.string.weather_current_description, description, current?.temperature.readableTemperature())
-    }
-    Row(
-        modifier.clearAndSetSemantics { contentDescription = summary },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        WeatherIcon(condition, isDaylight = day != null || current?.isDaylight != false, modifier = Modifier.size(21.dp))
-        if (high != null || low != null) {
-            Text(high?.format() ?: "—", fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text("/ ${low?.format() ?: "—"}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, maxLines = 1)
-        } else {
-            Text(current?.temperature?.format() ?: "—", fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-fun HourlyWeather(snapshot: WeatherSnapshot, now: Instant, modifier: Modifier = Modifier) {
-    val locale = LocalConfiguration.current.locales[0]
-    val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
-    val timeFormat = remember(locale, use24Hour, snapshot.location.timeZone) {
-        DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, if (use24Hour) "HH" else "ha"), locale)
-            .withZone(snapshot.location.timeZone)
-    }
-    val spokenTimeFormat = remember(locale, use24Hour, snapshot.location.timeZone) {
-        DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, if (use24Hour) "EHm" else "Ehm"), locale)
-            .withZone(snapshot.location.timeZone)
-    }
-    val hours = remember(snapshot.hourly, now) {
-        snapshot.hourly.filter { it.at.isAfter(now) }.take(24)
-    }
-    val current = snapshot.current?.takeIf { it.temperature != null }
-    if (current == null && hours.isEmpty()) return
-    LazyRow(
-        modifier.fillMaxWidth().testTag("weather_hourly")
-            .clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceBright),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
-    ) {
-        if (current != null) item(key = "now") {
-            HourlyWeatherCell(
-                time = stringResource(R.string.weather_now),
-                spokenTime = stringResource(R.string.weather_now),
-                condition = current.condition,
-                isDaylight = current.isDaylight,
-                description = current.description,
-                temperature = current.temperature,
-                tag = "weather_hour:now",
-            )
-        }
-        items(hours, key = { it.at }) { hour ->
-            HourlyWeatherCell(
-                time = timeFormat.format(hour.at),
-                spokenTime = spokenTimeFormat.format(hour.at),
-                condition = hour.condition,
-                isDaylight = hour.isDaylight,
-                description = hour.description,
-                temperature = hour.temperature,
-                tag = "weather_hour:${hour.at}",
-            )
-        }
-    }
-}
-
-@Composable
-private fun HourlyWeatherCell(
-    time: String,
-    spokenTime: String,
-    condition: WeatherCondition,
-    isDaylight: Boolean,
-    description: String?,
-    temperature: WeatherTemperature?,
-    tag: String,
-) {
-    val descriptionText = weatherDescription(condition, description)
-    val summary = stringResource(R.string.weather_hour_description, spokenTime, descriptionText, temperature.readableTemperature())
-    Column(
-        Modifier.width(72.dp).testTag(tag).clearAndSetSemantics { contentDescription = summary },
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(time, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        Spacer(Modifier.height(12.dp))
-        WeatherIcon(condition, isDaylight, Modifier.size(27.dp))
-        Spacer(Modifier.height(12.dp))
-        Text(temperature?.format() ?: "—", fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-    }
-}

@@ -39,6 +39,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import androidx.core.content.ContextCompat
 import com.galaxyrio.gracelauncher.data.AppRepository
+import com.galaxyrio.gracelauncher.data.EnglishLabelReader
 import com.galaxyrio.gracelauncher.data.FavoritesStore
 import com.galaxyrio.gracelauncher.data.GraceSettingsRepository
 import com.galaxyrio.gracelauncher.data.ItemIcon
@@ -116,6 +117,8 @@ internal class AppsLoader(
         application.createPackageContext("com.homemode4miui", Context.CONTEXT_IGNORE_SECURITY)
     }.getOrElse { application }
     private val iconStore = ItemIconStore(moduleResourceContext, IconPackRepository(moduleResourceContext))
+    /** G-6：外观偏好（SP launcher_appearance；renames 与设置页 RENAME 命令同源同进程）。 */
+    private val preferences = LauncherPreferences(application)
 
     /** 与原版 packageReceiver 同构：包变化（安装/卸载/更新/变更）触发应用列表刷新。 */
     private val packageReceiver = object : BroadcastReceiver() {
@@ -127,9 +130,54 @@ internal class AppsLoader(
             // 避免"装/更新一个应用就 200+ 个图标全量重解"。
             intent?.data?.schemeSpecificPart?.takeIf { it.isNotBlank() }?.let { pkg ->
                 appRepository.invalidateApps(listOf(pkg))
+                // G-14：图标包更新/重装时同步失效 IconPackRepository 缓存（上游 LauncherApps.Callback 语义）。
+                runCatching { appRepository.iconPacks.invalidate(listOf(pkg)) }
+                    .onFailure { ModLog.e("AppsLoader invalidate icon pack cache failed", it) }
             }
             refreshApps()
         }
+    }
+
+    /**
+     * G-14（2026-12-20）：LauncherApps.Callback —— 上游 `LauncherViewModel` 注册该回调在
+     * 图标包/应用变更时 invalidate IconPackRepository 缓存。动态 packageReceiver 已覆盖
+     * 当前用户常规安装/卸载/更新；本回调补「工作资料/分身用户」的包变化（广播带
+     * EXTRA_USER，仍可能只到 launcherApps 回调），并同步失效图标包缓存。
+     * 全链 runCatching + ModLog（宿主零崩溃 M7）；同用户包变化由 packageReceiver 节流刷新，
+     * 这里只失效缓存 + 对跨用户包触发刷新（避免重复重载）。
+     */
+    private val launcherAppsCallback = object : android.content.pm.LauncherApps.Callback() {
+        private fun onPackage(packageName: String, user: android.os.UserHandle?) {
+            runCatching { appRepository.iconPacks.invalidate(listOf(packageName)) }
+                .onFailure { ModLog.e("AppsLoader callback invalidate pack failed", it) }
+            runCatching { appRepository.invalidateApps(listOf(packageName)) }
+            if (user != null && user != android.os.Process.myUserHandle()) refreshApps()
+        }
+        override fun onPackageRemoved(packageName: String, user: android.os.UserHandle?) {
+            // replacing 无法在 callback 区分：失效缓存即可，刷新由后续 added/changed 或下次装载兜底
+            onPackage(packageName, user)
+        }
+        override fun onPackageAdded(packageName: String, user: android.os.UserHandle?) = onPackage(packageName, user)
+        override fun onPackageChanged(packageName: String, user: android.os.UserHandle?) = onPackage(packageName, user)
+        override fun onPackagesAvailable(packageNames: Array<out String>, user: android.os.UserHandle?, replacing: Boolean) {
+            runCatching { appRepository.iconPacks.invalidate(packageNames.toList()) }
+            appRepository.invalidateAll()
+            refreshApps()
+        }
+        override fun onPackagesUnavailable(packageNames: Array<out String>, user: android.os.UserHandle?, replacing: Boolean) {
+            runCatching { appRepository.iconPacks.invalidate(packageNames.toList()) }
+            appRepository.invalidateAll()
+            refreshApps()
+        }
+    }
+
+    /** G-14：到期重试（上游 refreshOnResume → iconPacks.consumeDueRetries() → catalog invalidate）。 */
+    fun consumeDueIconPackRetries() {
+        val due = runCatching { appRepository.iconPacks.consumeDueRetries() }.getOrDefault(false)
+        if (!due) return
+        ModLog.i("AppsLoader: icon pack due retries consumed → invalidating catalog")
+        appRepository.invalidateAll()
+        refreshApps()
     }
 
     /** VM init 调用：注册包变化/壁纸广播 + 启动 item_icons 跟随。 */
@@ -149,6 +197,11 @@ internal class AppsLoader(
         }
         ContextCompat.registerReceiver(application, wallpaperReceiver,
             IntentFilter(Intent.ACTION_WALLPAPER_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        // G-14：LauncherApps 回调（工作资料包变化 / 图标包更新失效；不替代 packageReceiver）
+        runCatching {
+            application.getSystemService(android.content.pm.LauncherApps::class.java)
+                ?.registerCallback(launcherAppsCallback, android.os.Handler(android.os.Looper.getMainLooper()))
+        }.onFailure { ModLog.e("AppsLoader register LauncherApps callback failed", it) }
 
         // 上游同步 v1.1.8 S8b：图标设计器产出跟随（GraceButton design + artwork 面）
         // 模块侧根因修复：combine 壁纸 revision + 设置流 —— 光栅化配色（WallpaperColors
@@ -211,6 +264,12 @@ internal class AppsLoader(
     }
 
     fun refreshApps() {
+        // G-14：每次显式刷新/挂载先检查图标包失败重试是否到期（上游 refreshOnResume 同款）；
+        // 到期则使整份目录失效，本轮装载按最新图标包重解。
+        if (runCatching { appRepository.iconPacks.consumeDueRetries() }.getOrDefault(false)) {
+            ModLog.i("AppsLoader: icon pack due retries consumed (refreshApps) → invalidating catalog")
+            appRepository.invalidateAll()
+        }
         // force：包变化/挂载/图标包切换后必须按系统 pinned 重新对账；
         // 回桌面（GraceHomeView）走默认节流，这里 force 正好覆盖首次装载那一次。
         onRefreshPinned()
@@ -398,21 +457,99 @@ internal class AppsLoader(
     }
 
     /**
+     * G-6：只重跑内存列表装饰（应用 / 文件夹 / 快捷方式），不重新枚举应用或解码系统图标。
+     * 重命名（LauncherPreferences.renames）或文件夹名变化后由 VM 触发；装载在途时让路
+     * （在途 refreshApps 的 decorate 会读到最新输入）。与 applyItemIconSnapshot 同一条
+     * decorateMutex + 代际保护链路，零并发覆写风险。
+     */
+    fun refreshDecorations() {
+        scope.launch {
+            if (uiState.value.isLoadingApps) return@launch
+            applyItemIconSnapshot()
+        }
+    }
+
+    /** G-6：应用重命名表（SP label:*）；读取失败按空表降级，不影响图标装饰链（M7）。 */
+    private fun renamesOrEmpty(): Map<String, String> =
+        runCatching { preferences.renames() }.getOrDefault(emptyMap())
+
+    /**
+     * 上游 LauncherViewModel.publishPreview / decorate 语义：
+     * `original = 原 originalLabel（文件夹项 = 当前文件夹名），label = renames[key] ?: original`。
+     * 幂等：原值永远取 [LauncherApp.originalLabel]，多次装饰不会把已改的 label 当原名叠加；
+     * 清除重命名（renames 无该 key）即回落原名。
+     */
+    private fun applyRename(app: LauncherApp, renames: Map<String, String>): LauncherApp {
+        val original = app.originalLabel
+        val label = renames[app.key] ?: original
+        return if (app.label == label && app.originalLabel == original) app
+        else app.copy(label = label, originalLabel = original)
+    }
+
+    /** G-8：英文标签缓存（key → (originalLabel, englishLabel)）；只在 IO 装饰线程读写。 */
+    private val englishLabelCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String?>>()
+
+    /** G-8：是否需要读取英文标签（跳过快捷方式/文件夹项，以及已有值或缓存命中的项）。 */
+    private fun needsEnglishLabel(app: LauncherApp): Boolean {
+        if (app.englishLabel != null || app.shortcut != null || app.folderId != null) return false
+        val cached = englishLabelCache[app.key]
+        return cached == null || cached.first != app.originalLabel
+    }
+
+    /**
+     * G-8（对齐 v1.2.4 上游 AppRepository 的 englishLabel 填充）：为应用项补齐英文别名。
+     * 只作 SearchNames 的检索别名，不替换显示 label。上游在枚举阶段读 LauncherActivityInfo；
+     * 模块枚举在深分叉 AppRepository，故在装饰接缝按组件查 ActivityInfo 交 [EnglishLabelReader]
+     * 读英文资源（包不可见/资源缺失均降级 null，M7）。按 key + originalLabel 缓存：首轮 IO
+     * 一次性读取，之后装饰只查缓存；无待补项时零 IO、零 PackageManager 调用。
+     */
+    private suspend fun withEnglishLabels(apps: List<LauncherApp>): List<LauncherApp> {
+        if (apps.none(::needsEnglishLabel)) return apps
+        return withContext(Dispatchers.IO) {
+            val reader = EnglishLabelReader(application)
+            val pm = application.packageManager
+            apps.map { app ->
+                if (app.englishLabel != null || app.shortcut != null || app.folderId != null) return@map app
+                val cached = englishLabelCache[app.key]
+                val value = if (cached != null && cached.first == app.originalLabel) cached.second else {
+                    val fromActivity = runCatching { reader.label(pm.getActivityInfo(app.componentName, 0)) }.getOrNull()
+                    val computed = (fromActivity
+                        ?: runCatching { reader.label(pm.getApplicationInfo(app.packageName, 0)) }.getOrNull())
+                        ?.trim()?.takeIf(String::isNotEmpty)
+                    englishLabelCache[app.key] = app.originalLabel to computed
+                    computed
+                }
+                if (value == null || value == app.englishLabel) app else app.copy(englishLabel = value)
+            }
+        }
+    }
+
+    /**
      * 应用图标装饰（上游 LauncherViewModel.decorate 逐字语义）。快速路径：无自定义
      * 设计 + 无全局面 + 未开主题化时零渲染（宿主进程省 200+ 次 144px 位图渲染 ——
      * 上游独立进程扛得住，com.miui.home 与 MIUI 自身 UI 抢 CPU 扛不住，见下方注释）。
+     *
+     * G-6：重命名与图标链正交 —— 快速路径同样套 renames（否则未开主题/图标设计时
+     * 改名永不生效）；图标管线返回后**再**套一次 label（ItemIconStore 渲染缓存按
+     * key/choice/settings 命中，缓存项带的是渲染当时的旧 label，必须覆盖）。
+     *
+     * G-8：englishLabel 与 renames 同理正交，进两条路径之前统一补齐（缓存命中即跳过）。
      *
      * internal 可见：ShortcutSync 通过 VM 注入的 decorate lambda 复用它（快捷方式与
      * 应用共用同一条装饰链路）。
      */
     suspend fun decorate(apps: List<LauncherApp>): List<LauncherApp> {
+        val renames = renamesOrEmpty()
         val icons = iconsSnapshot
         val iconSettings = currentIconSettings()
-        val themed = LauncherPreferences(application).themedIcons
-        if (!themed && icons.isEmpty() && iconSettings.iconDesign == null) return apps
+        val themed = preferences.themedIcons
+        val labeled = withEnglishLabels(apps)
+        if (!themed && icons.isEmpty() && iconSettings.iconDesign == null) {
+            return labeled.map { applyRename(it, renames) }
+        }
         return withContext(Dispatchers.IO) {
-            apps.map { app ->
-                runCatching {
+            labeled.map { app ->
+                val decorated = runCatching {
                     val special = icons[app.key]
                     // 骨架应用（系统图标解码失败/未解出）：无 per-item 选择 + 无全局面设计
                     // 时直接跳过 —— 否则 systemDrawable 兜底会对 200+ 骨架触发全量重渲染。
@@ -430,6 +567,7 @@ internal class AppsLoader(
                         else -> iconStore.applyDesign(app, special, iconSettings.iconDesign, iconSettings, themed)
                     }
                 }.getOrElse { app }
+                applyRename(decorated, renames)
             }
         }
     }
@@ -438,6 +576,11 @@ internal class AppsLoader(
      * 上游 LauncherViewModel.kt:445-447 逐字语义：文件夹图标项装饰 —— item_icons 里
      * key "folder:<id>" 的自定义选择经 ItemIconStore.apply 渲染成位图。
      * 无自定义选择的文件夹不进 map（folderItem 回落 asApp() 默认圆标）。
+     *
+     * G-6：文件夹项的 original 对齐上游 publishPreview —— `folders[app.folderId]?.name`
+     * 即【当前 Room 文件夹名】（folder.asApp() 的 originalLabel = name），
+     * label = renames[folder.key] ?: 文件夹名；Room 改名后旧装饰图缓存带回旧 label，
+     * 装饰产物再强制写回当前 label/originalLabel。
      */
     private suspend fun decorateFolders(
         folders: List<LauncherFolder>,
@@ -445,11 +588,15 @@ internal class AppsLoader(
     ): Map<String, LauncherApp> {
         if (icons.isEmpty() || folders.isEmpty()) return emptyMap()
         val iconSettings = currentIconSettings()
+        val renames = renamesOrEmpty()
         return withContext(Dispatchers.IO) {
             folders.mapNotNull { folder ->
                 val choice = icons[folder.key] ?: return@mapNotNull null
-                runCatching { iconStore.apply(folder.asApp(), choice, iconSettings) }
-                    .getOrNull()?.takeIf { it.icon != null }?.let { folder.id to it }
+                runCatching {
+                    val base = applyRename(folder.asApp(), renames)
+                    val applied = iconStore.apply(base, choice, iconSettings)
+                    applied.copy(label = base.label, originalLabel = base.originalLabel)
+                }.getOrNull()?.takeIf { it.icon != null }?.let { folder.id to it }
             }.toMap()
         }
     }
@@ -460,6 +607,10 @@ internal class AppsLoader(
         iconsJob?.cancel(); iconsJob = null
         runCatching { application.unregisterReceiver(packageReceiver) }
             .onFailure { ModLog.e("AppsLoader unregister package receiver failed", it) }
+        runCatching {
+            application.getSystemService(android.content.pm.LauncherApps::class.java)
+                ?.unregisterCallback(launcherAppsCallback)
+        }
         runCatching { application.unregisterReceiver(wallpaperReceiver) }
             .onFailure { ModLog.e("AppsLoader unregister wallpaper receiver failed", it) }
         runCatching {

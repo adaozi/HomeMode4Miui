@@ -20,6 +20,7 @@ import com.galaxyrio.gracelauncher.data.LauncherItemsRepository
 import com.galaxyrio.gracelauncher.data.GraceHomeSettings
 import com.galaxyrio.gracelauncher.data.PopupItem
 import com.galaxyrio.gracelauncher.platform.HomeWidgetHost
+import com.galaxyrio.gracelauncher.platform.initialWidgetOptions
 import com.homemode4miui.util.ModLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +87,7 @@ internal class WidgetController(
         scope.launch(Dispatchers.Main) {
             val success = withContext(Dispatchers.IO) {
                 runCatching {
-                    val (id, label) = bindWidgetOrCleanup(info) ?: return@runCatching false
+                    val (id, label) = bindWidgetOrCleanup(info, ownerKey) ?: return@runCatching false
                     val layout = HomeLayout(
                         widgetId = id, widgetProvider = info.provider.flattenToString(),
                         widgetLabel = label, widgetHeightDp = 0,
@@ -106,16 +107,31 @@ internal class WidgetController(
     }
 
     /** bind 公共段：allocate → bind（home category）→ 失败回收 → label。
-     *  返回 (id, label)，bind 失败返回 null（id 已回收）。 */
-    private fun bindWidgetOrCleanup(info: AppWidgetProviderInfo): Pair<Int, String>? {
+     *  返回 (id, label)，bind 失败返回 null（id 已回收）。
+     *
+     *  接线补齐（v1.2.4）：bind 时必须带上 platform/WidgetCompatibility.initialWidgetOptions()
+     *  的可用尺寸 —— 此前只传 OPTION_APPWIDGET_HOST_CATEGORY，provider 在绑定期拿不到
+     *  OPTION_APPWIDGET_MIN/MAX_WIDTH/HEIGHT 与 OPTION_APPWIDGET_SIZES，只能按 manifest
+     *  声明的最小尺寸渲染，是「部分小组件添加后显示异常/添加失败」的残留根因。
+     *  initialWidgetOptions 内部的 widgetSizeOptions 已含 HOME_SCREEN category，
+     *  故整包替换原 Bundle（不再叠加）。异常时回落原 category-only Bundle（G5 降级）。
+     *
+     *  @param ownerKey null/HomeContentKey = 桌面首页 widget（宽边距）；其余 = 弹层 widget（窄边距）。
+     */
+    private fun bindWidgetOrCleanup(info: AppWidgetProviderInfo, ownerKey: String? = null): Pair<Int, String>? {
         val manager = AppWidgetManager.getInstance(appContext)
         val host = host ?: return null
         val id = host.allocateAppWidgetId()
+        val options = runCatching { initialWidgetOptions(appContext, info, ownerKey) }
+            .getOrElse { error ->
+                ModLog.e("GraceHomeViewModel initialWidgetOptions failed, category-only fallback", error)
+                Bundle().apply {
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY,
+                        AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN)
+                }
+            }
         val bound = runCatching {
-            manager.bindAppWidgetIdIfAllowed(id, info.profile, info.provider, Bundle().apply {
-                putInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY,
-                    AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN)
-            })
+            manager.bindAppWidgetIdIfAllowed(id, info.profile, info.provider, options)
         }.getOrDefault(false)
         if (!bound) {
             runCatching { host.deleteAppWidgetId(id) }

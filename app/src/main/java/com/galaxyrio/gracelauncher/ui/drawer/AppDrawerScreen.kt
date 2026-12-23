@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -41,16 +40,14 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.homemode4miui.R // P2：模块 namespace 为 com.homemode4miui，R 类随之（原版为 com.galaxyrio.gracelauncher.R）
 import com.galaxyrio.gracelauncher.data.LauncherApp
 import com.galaxyrio.gracelauncher.data.LauncherFolder
 import com.galaxyrio.gracelauncher.data.ShortcutsFoldersSettings
 import com.galaxyrio.gracelauncher.data.notifications.AppNotification
+import com.galaxyrio.gracelauncher.ui.components.AppListSectionHeader
 import com.galaxyrio.gracelauncher.ui.components.AppRowGestures
 import com.galaxyrio.gracelauncher.ui.components.FolderRow
 import com.galaxyrio.gracelauncher.ui.components.LauncherAppRow
@@ -58,7 +55,7 @@ import com.galaxyrio.gracelauncher.ui.components.LauncherLayout
 import com.galaxyrio.gracelauncher.ui.components.LocalListAppearance
 import com.galaxyrio.gracelauncher.ui.components.startPadding
 import com.galaxyrio.gracelauncher.ui.components.endPadding
-import com.galaxyrio.gracelauncher.ui.components.listLabelStyle
+import com.galaxyrio.gracelauncher.ui.settings.categoryLabel
 import com.galaxyrio.gracelauncher.ui.theme.LocalLauncherAppearance
 
 @Composable
@@ -92,6 +89,12 @@ fun AppDrawerScreen(
     // 上游同步 v1.1.8 S8a：工作资料（文件夹展开态 + 空态设置入口）
     workExpanded: Boolean = false,
     onWorkProfileSettings: () -> Unit = {},
+    // 上游 1.3.1：私密空间（空态行 / 成员行交互降级；模块暂无私密应用数据源 → 默认折叠）
+    privateAppsPublic: Boolean = false,
+    privateLoading: Boolean = false,
+    privateFailed: Boolean = false,
+    onPrivateSpaceSettings: () -> Unit = {},
+    onRetryPrivateSpace: () -> Unit = {},
     // 上游 LauncherViewModel.kt:445-447 同构：装饰后的文件夹图标项（key = folder id），
     // 图标设计器对文件夹的产出经 ItemIconStore.apply 渲染；空 map = 全部默认圆标。
     folderApps: Map<String, LauncherApp> = emptyMap(),
@@ -99,7 +102,6 @@ fun AppDrawerScreen(
     val appearance = LocalLauncherAppearance.current
     // 上游同步 v1.1.8：列表外观（边距/字号/名字可见性）+ 行标签样式
     val listAppearance = LocalListAppearance.current
-    val labelStyle = listLabelStyle()
     LazyColumn(
         state = listState,
         modifier = modifier
@@ -115,7 +117,12 @@ fun AppDrawerScreen(
         items(
             items = model.items,
             key = DrawerItem::key,
-            contentType = { when (it) { is DrawerItem.Header -> "header"; is DrawerItem.App -> "app"; is DrawerItem.Folder -> "folder"; DrawerItem.WorkStatus -> "status" } },
+            contentType = { when (it) {
+                is DrawerItem.Header -> "header"
+                is DrawerItem.App, is DrawerItem.PrivateApp -> "app"
+                is DrawerItem.Folder -> "folder"
+                DrawerItem.PrivateStatus, DrawerItem.WorkStatus -> "status"
+            } },
         ) { item ->
             // Keep every item's key and measured height. Hiding a group must
             // not change scroll bounds or move the selected header on release.
@@ -126,24 +133,20 @@ fun AppDrawerScreen(
                 )
             ) {
                 when (item) {
-                    is DrawerItem.Header -> Text(
-                        text = when (item.section) {
-                            GraceSection -> stringResource(R.string.app_name)
-                            else -> item.section
-                        },
-                        modifier = Modifier
-                            .height(44.dp)
-                            .padding(start = LauncherLayout.ContentInset, end = LauncherLayout.ContentInset, top = 12.dp)
-                            .testTag("section:${item.section}"),
-                        color = labelStyle.color,
-                        style = TextStyle(
-                            fontFamily = labelStyle.fontFamily,
-                            fontSize = 18.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Normal,
-                            shadow = appearance.textShadow,
-                        ),
-                    )
+                    // G-9（上游 1.3.1 AppDrawerScreen 同构）：分区标题走 AppListSectionHeader ——
+                    // 读 symbolText/hideSymbol/symbolHorizontalOffset，类别标题带 CategoryIndicator。
+                    is DrawerItem.Header -> {
+                        val category = model.categorySections[item.section]
+                        AppListSectionHeader(
+                            label = if (category != null) categoryLabel(category) else when (item.section) {
+                                FolderSection -> stringResource(R.string.drawer_folders)
+                                GraceSection -> stringResource(R.string.app_name)
+                                else -> item.section
+                            },
+                            modifier = Modifier.testTag("section:${item.section}"),
+                            icon = category?.icon,
+                        )
+                    }
                     is DrawerItem.App -> LauncherAppRow(
                         app = item.app,
                         onClick = { onLaunchApp(item.app) },
@@ -171,6 +174,28 @@ fun AppDrawerScreen(
                             open(folderApps[item.folder.id] ?: item.folder.asApp(), bounds)
                         } },
                     )
+                    // 上游 1.3.1：私密空间成员行（仅 privateExpanded 且私密应用数据可用时由模型产出；
+                    // 非公开态禁用右滑弹层与左滑首项，与上游 AppDrawerScreen 同构）
+                    is DrawerItem.PrivateApp -> LauncherAppRow(
+                        app = item.app,
+                        onClick = { onLaunchApp(item.app) },
+                        onLongClick = { onAppDetails(item.app) },
+                        onSwipeRight = { if (privateAppsPublic) onAppShortcuts(item.app, it) },
+                        gestures = if (privateAppsPublic) rowGestures else AppRowGestures(popupsEnabled = false),
+                        showLabel = listAppearance.showNames(favorites = false, insideFolder = true),
+                    )
+                    // 上游 1.3.1 PrivateStatus：空态/加载/失败三态 + 设置/重试入口
+                    DrawerItem.PrivateStatus -> Column(Modifier.padding(start = LauncherLayout.ContentInset, bottom = 12.dp)) {
+                        Text(stringResource(when {
+                            privateLoading -> R.string.private_space_loading
+                            privateFailed -> R.string.private_space_unavailable
+                            else -> R.string.private_space_empty
+                        }), Modifier.padding(vertical = 12.dp), color = appearance.text,
+                            style = MaterialTheme.typography.bodyMedium.copy(shadow = appearance.textShadow))
+                        if (!privateLoading) TextButton(onClick = if (privateFailed) onRetryPrivateSpace else onPrivateSpaceSettings) {
+                            Text(stringResource(if (privateFailed) R.string.retry else R.string.private_space_setup), color = appearance.text)
+                        }
+                    }
                     // 上游同步 v1.1.8 S8a：工作资料空态（无应用时提示 + 设置入口）
                     DrawerItem.WorkStatus -> Column(Modifier.padding(start = LauncherLayout.ContentInset, bottom = 12.dp)) {
                         Text(stringResource(R.string.work_profile_no_apps), Modifier.padding(vertical = 12.dp), color = appearance.text,

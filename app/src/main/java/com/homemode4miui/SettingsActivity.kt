@@ -54,6 +54,8 @@ object GraceSettingsTheme {
             fontLibrary = state.settings.fontLibrary,
             // 上游 1.2.2：逐元素字体颜色透传（设置页预览与桌面同源）
             fontColors = state.settings.fontColors,
+            // 上游 1.3.0：全局文字阴影透传（设置页预览与桌面同源）
+            fontShadow = state.settings.fontShadow,
             content = content,
         )
     }

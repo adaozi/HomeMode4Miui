@@ -30,7 +30,12 @@ import com.galaxyrio.gracelauncher.ui.components.LauncherSymbol
 internal fun IconDesignerData(uiState: LauncherUiState, selectedKeys: Set<String>, enabled: Boolean,
     onSelection: (Set<String>) -> Unit, onEdit: (String) -> Unit, modifier: Modifier = Modifier) {
     val entries = remember(uiState.itemIcons, uiState.allApps, uiState.shortcutApps, uiState.folders, uiState.settings.privateSpace.exposesApps) {
-        uiState.itemIcons.keys.filterNot { it.startsWith("profile:") && !uiState.settings.privateSpace.exposesApps && uiState.findItem(it)?.isWorkProfile != true }
+        uiState.itemIcons.keys.filterNot {
+            // 上游同步 v1.2.4：已知分身/其它资料仍可见；未解析的 profile key 可能属于
+            // 已锁定的隐私空间，不得泄露其已保存的定制（模块此前用 isWorkProfile 判定，
+            // 会把分身应用的定制一并隐藏）。
+            it.startsWith("profile:") && !uiState.settings.privateSpace.exposesApps && uiState.findItem(it)?.isPrivateSpace != false
+        }
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { uiState.findItem(it)?.label ?: it })
     }
     val selecting = selectedKeys.isNotEmpty()

@@ -62,6 +62,23 @@ class GraceCommandReceiver : BroadcastReceiver() {
                 GraceBridgeEngine.start(context)
                 GraceBridgeEngine.refreshSnapshots()
             }
+            // G-1（2026-12-20）：Tasks.org 命令面 —— 全部在模块进程执行（READ/WRITE_TASKS 权限所在）
+            GraceBridge.Cmd.TASKS_SYNC_POLICY -> {
+                GraceBridgeEngine.start(context)
+                TasksBridge.start(context)
+                TasksBridge.syncPolicy(context, intent.getStringExtra(GraceBridge.EXTRA_JSON))
+            }
+            GraceBridge.Cmd.TASKS_REFRESH -> {
+                GraceBridgeEngine.start(context)
+                TasksBridge.start(context)
+                TasksBridge.refresh()
+            }
+            GraceBridge.Cmd.TASK_COMPLETE -> {
+                val id = intent.getStringExtra(GraceBridge.EXTRA_ARG1)?.toLongOrNull() ?: return
+                GraceBridgeEngine.start(context)
+                TasksBridge.start(context)
+                TasksBridge.completeTask(id)
+            }
             // SYSTEM_ACTION 分支废止（hotfix）：全仓零发送方 —— Route 进程内直调
             // GraceSystemActions，跨进程委派路径删除（onReceive 裸奔分支的崩溃面随之消除）。
         }

@@ -35,19 +35,34 @@ internal object GraceSystemActions {
         GraceButtonAction.LockScreen, GraceButtonAction.Notifications, GraceButtonAction.QuickSettings ->
             // HomeMode4Miui：三层兜底链 —— MIUI 原生（逆向实锤，宿主/模块进程均可用）
             // → root（su 命令行）→ 无障碍服务。原生层逆自 MiuiHomeOS2/OS3 双版本一致实现。
-            HostSystemActions.run {
-                when (target.action) {
-                    GraceButtonAction.LockScreen -> lockScreen(context)
-                    GraceButtonAction.Notifications -> expandNotifications(context)
-                    GraceButtonAction.QuickSettings -> expandQuickSettings(context)
-                    else -> false
-                }
-            } || GraceRootActions.perform(target.action)
-            // hotfix：a11y 直调项删除 —— GraceRootActions.perform 对这三个动作
-            // 恒返回 true（fire-and-forget），短路右侧永不可达；root 内部失败
-            // 已异步回退 a11y，此处同步兜底属误导性死代码。
+            // P13：选路统一收口到 platform/SystemActionRouting（上游 v1.2.4 逐字），
+            // 状态栏反射统一收口到 platform/StatusBarActions（委托 HostSystemActions，
+            // 不再存在第二份反射实现）。
+            //
+            // preferNonAccessibility 恒 true：本模块原生层零授权、宿主进程本地完成，
+            // 无任何理由优先无障碍；上游该开关是为「只有无障碍可用」的第三方桌面准备的。
+            // root 层内部失败仍异步回退 a11y（GraceRootActions），三层链完整（G5）。
+            performGlobalSystemAction(
+                action = target.action,
+                preferNonAccessibility = true,
+                accessibility = { GraceAccessibilityService.perform(it) },
+                statusBar = { action -> nativeThenRoot(context, action) },
+            )
         else -> false
     }
+
+    /**
+     * 三层链前两层：MIUI 原生 → root。任一层失败降级到下一层，绝不抛（M7）。
+     * 第三层（无障碍）由 GraceRootActions 在 su 失败时异步投递。
+     */
+    private fun nativeThenRoot(context: Context, action: GraceButtonAction): Boolean =
+        (when (action) {
+            // 锁屏：MIUI 原生 toggle 广播（extra_TOGGLE_ID=10，OS2/OS3 一致）
+            GraceButtonAction.LockScreen -> HostSystemActions.lockScreen(context)
+            // 通知栏 / 快捷设置：StatusBarManager 反射（LauncherUtils.expandStatusBar 复刻）
+            GraceButtonAction.Notifications, GraceButtonAction.QuickSettings -> StatusBarActions.expand(context, action)
+            else -> false
+        }) || GraceRootActions.perform(action)
 
     fun openAccessibilitySettings(context: Context): Boolean = open(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
 

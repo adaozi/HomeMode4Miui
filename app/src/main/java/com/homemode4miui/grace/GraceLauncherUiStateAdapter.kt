@@ -24,6 +24,8 @@ internal fun GraceHomeSettings.toLauncherSettings(): LauncherSettings = Launcher
     calendarAboveClock = calendarAboveClock,
     showBatteryPercentage = showBatteryPercentage,
     allowHapticFeedback = allowHapticFeedback,
+    // 上游 1.3.0：记住桌面位置 —— 漏这行桌面恒读默认值（总是回第一页）
+    rememberScreenPosition = rememberScreenPosition,
     useDynamicColors = useDynamicColors,
     themeColor = themeColor,
     paletteStyle = paletteStyle,
@@ -33,6 +35,12 @@ internal fun GraceHomeSettings.toLauncherSettings(): LauncherSettings = Launcher
     iconDesign = iconDesign,
     mediaPlayer = mediaPlayer,
     mediaAlwaysVisible = mediaAlwaysVisible,
+    // 上游 1.2.4：播放中保持显示 —— 漏这行桌面恒读默认 true（设置页改了不生效）
+    mediaKeepWhilePlaying = mediaKeepWhilePlaying,
+    // 上游 1.2.4：下滑关闭手感 + 组件样式（HomeMediaPlayer 参数；未接线时取默认）
+    dismissResistance = dismissResistance,
+    dismissThresholdDp = dismissThresholdDp,
+    mediaStyle = mediaStyle,
     mediaAppKey = mediaAppKey,
     weatherEnabled = weatherEnabled,
     weatherForecastDays = weatherForecastDays,
@@ -49,6 +57,8 @@ internal fun GraceHomeSettings.toLauncherSettings(): LauncherSettings = Launcher
     appFontId = appFontId,
     fontLibrary = fontLibrary,
     fontColors = fontColors,
+    // 上游 1.3.0：文字阴影 —— 漏这行桌面恒读默认值（无阴影），设置页改动不到桌面。
+    fontShadow = fontShadow,
     listAppearance = listAppearance,
     privateSpace = privateSpace,
     workProfile = workProfile,
@@ -62,6 +72,14 @@ internal fun GraceHomeSettings.toLauncherSettings(): LauncherSettings = Launcher
     // （2026-11-16 实测：MUTATE 与 applyDelta 都正常，日志显示 appCategories=6，桌面仍只有 4 类）。
     appCategories = appCategories,
     digitalWellbeing = digitalWellbeing,
+    // ---- 遗留 5 落点补齐（契约 §2 第 ⑤ 落点）----
+    // entity 列 + 桥 wire 键已通，但适配层缺这 6 行 → 上游 Composable 恒读默认值。
+    allowScreenRotation = allowScreenRotation,
+    weatherLocationId = weatherLocationId,
+    weatherConnection = weatherConnection,
+    agendaAppearance = agendaAppearance,
+    applyFontToSettings = applyFontToSettings,
+    preferNonAccessibility = preferNonAccessibility,
 )
 
 /** GraceScheduleStatus → 上游 ScheduleStatus（同名枚举，模块侧独立定义以免与上游耦合）。 */
@@ -88,6 +106,9 @@ internal fun GraceHomeUiState.toLauncherUiState(): LauncherUiState = LauncherUiS
     isLoadingApps = isLoadingApps,
     appLoadFailed = appLoadFailed,
     events = events,
+    // G-1（2026-12-20）：Tasks.org 任务（AgendaSheet/时钟任务行经适配层读 uiState.tasks）
+    tasks = tasks,
+    completingTaskIds = completingTaskIds,
     scheduleStatus = scheduleStatus.toScheduleStatus(),
     hasShortcutAccess = hasShortcutAccess,
     settings = settings.toLauncherSettings(),
@@ -103,7 +124,15 @@ internal fun GraceHomeUiState.toLauncherUiState(): LauncherUiState = LauncherUiS
     workProfiles = workProfiles,
     workProfileApps = workProfileApps,
     shownShortcutKeys = shownShortcutKeys,
-    graceButtonApp = null,
+    // D1（2026-12-07）：模块侧有真实数据源的三个字段补映射 —— 此前一律走默认值，
+    //   上游 Composable 读到的恒为空（graceButtonApp=null 会让 Grace 按钮在
+    //   IconDesignerSettings.findItem 里解析不到 → 按钮设计页退化为普通应用面）。
+    //   · savedShortcutKeys = saved_shortcuts 表全量 key（上游 1.3.1 弹层判"已保存"用）
+    //   · workFolderApp    = folderApps 里装饰后的工作资料文件夹项（folderId == WorkProfileFolderId）
+    //   · graceButtonApp   = 模块已产出的 Grace 按钮虚拟项
+    savedShortcutKeys = savedShortcutApps.map { it.key }.toSet(),
+    workFolderApp = folderApps[com.galaxyrio.gracelauncher.data.WorkProfileFolderId],
+    graceButtonApp = graceButtonApp,
     themedIcons = true,
     usage = usage,
 )

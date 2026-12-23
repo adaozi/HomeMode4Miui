@@ -92,6 +92,8 @@ import com.galaxyrio.gracelauncher.ui.components.statusBarContentFade
 import com.galaxyrio.gracelauncher.ui.drawer.AppDrawerScreen
 import com.galaxyrio.gracelauncher.ui.drawer.AppListModel
 import com.galaxyrio.gracelauncher.ui.home.HomeScreen
+import com.galaxyrio.gracelauncher.ui.home.rememberMediaAlbumContainerColor
+import com.galaxyrio.gracelauncher.data.IconDesign
 import com.galaxyrio.gracelauncher.ui.overlays.AgendaIntents
 import com.galaxyrio.gracelauncher.ui.overlays.AgendaSheet
 import com.galaxyrio.gracelauncher.ui.overlays.FavoritesScreen
@@ -136,7 +138,23 @@ fun GraceLauncherRoute(viewModel: GraceHomeViewModel, hostActivity: Activity? = 
         androidx.activity.compose.LocalOnBackPressedDispatcherOwner provides backDispatcherOwner,
         com.galaxyrio.gracelauncher.ui.components.LocalListAppearance provides settingsState.value.listAppearance,
         // 上游同步 v1.1.8 S5：字体库全局提供（桌面文本回退链 + 设置页预览共用）
-        com.galaxyrio.gracelauncher.ui.theme.LocalFontLibrary provides settingsState.value.fontLibrary
+        com.galaxyrio.gracelauncher.ui.theme.LocalFontLibrary provides settingsState.value.fontLibrary,
+        // 装机实测（2026-12-08）：设置页关掉「允许触感反馈」桌面仍震。
+        // 写入侧早已齐（ProductivitySettings 的 allow_haptics 开关 → updateSettings →
+        // 桥 allowHapticFeedback 增量 → 宿主 Room → 本处读值），但**消费侧
+        // 多数直接取 LocalHapticFeedback.current**，绕过了 allowHapticFeedback：
+        //   · ui/components/AlphabetRail.kt:137（抽屉字母条 scrub）
+        //   · ui/components/GraceButton.kt:80（按钮手势）
+        //   · ui/home/HomeScreen.kt:319 blockHaptics（长按）
+        //   · ui/overlays/ShortcutPopup.kt:245 / ItemSelectionScreen.kt:200（弹层）
+        // 这些文件分属禁改区/多批已改文件，逐个改签名要同步调用点、风险高。
+        // 改为在路由根部整体覆写 LocalHapticFeedback —— 上游 ui/theme/LauncherHaptics.kt
+        // 的 rememberLauncherHaptics(enabled) 正是为此存在（"launcher 可禁用，但绝不覆盖
+        // 系统选择"）。它在**外层作用域**求值（读的是平台默认 HapticFeedback，不会自引用），
+        // 子树内所有 LocalHapticFeedback.current 一次性全部受 allowHapticFeedback 门禁；
+        // 已显式传 hapticsEnabled 的调用点（widget 拖拽等）双重门禁无副作用。
+        androidx.compose.ui.platform.LocalHapticFeedback provides
+            com.galaxyrio.gracelauncher.ui.theme.rememberLauncherHaptics(settingsState.value.allowHapticFeedback)
     ) {
         GraceLauncherRouteContent(viewModel, hostActivity)
     }
@@ -193,12 +211,56 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
         state.folders, state.hiddenAppKeys, state.settings.workProfile, state.workProfiles,
         state.appLoadFailed,
     ) { state.appListApps }
-    val model = remember(appListApps, state.folders, state.settings.workProfile,
-        state.workProfileApps, workExpanded) {
+    // ---- G-3 / G-10 / G-16（2026-12-20）：抽屉完整模型（对齐上游 1.3.1 LauncherScreen:712-755）----
+    // 类别区（headphones + 当前分钟/星期门控）、最近安装文件夹（Grace 区，showRecentlyInstalled 门控）、
+    // 私密空间文件夹（supported + user 存在才显示；成员数据模块暂缺 → 空文件夹行）、
+    // AppListLayout 区块顺序（showGraceLauncher 已含在 orderedKeys）、usageRanking 排序。
+    val modelTick = com.galaxyrio.gracelauncher.ui.components.rememberMinuteTick()
+    val modelTime = remember(modelTick) { modelTick.atZone(java.time.ZoneId.systemDefault()) }
+    val modelHeadphones = com.galaxyrio.gracelauncher.ui.home.rememberHeadphonesConnected().value
+    val privateSpaceController = remember(context) {
+        runCatching { com.galaxyrio.gracelauncher.platform.PrivateSpaceController.get(context) }
+            .onFailure { ModLog.e("GraceLauncherRoute: PrivateSpaceController unavailable", it) }.getOrNull()
+    }
+    val fallbackPrivateSpaceState = remember {
+        kotlinx.coroutines.flow.MutableStateFlow(com.galaxyrio.gracelauncher.platform.PrivateSpaceState())
+    }
+    val privateSpaceState = (privateSpaceController?.state ?: fallbackPrivateSpaceState).collectAsState().value
+    val recentFolderName = stringResource(R.string.recently_installed)
+    val model = remember(
+        appListApps, state.folders, state.settings, state.apps, state.favoriteOrder,
+        state.savedShortcutApps, state.shownShortcutKeys, state.notifications,
+        state.hiddenAppKeys, state.workProfiles, state.workProfileApps, state.usage,
+        workExpanded, privateSpaceState, modelHeadphones, modelTime, recentFolderName,
+    ) {
         // 上游同步 v1.1.9（LauncherScreen.workApps 对齐）：工作资料行同样排除 effective 隐藏
         val workApps = state.workProfileAppsOrdered.filterNot { it.key in state.effectiveHiddenAppKeys }
-        AppListModel(appListApps, state.folders, workFolder = state.workFolder,
-            workExpanded = workExpanded, workApps = workApps)
+        val launcher = state.toLauncherUiState()
+        val privateFolder = launcher.privateFolder.takeIf {
+            state.settings.privateSpace.enabled &&
+                state.settings.privateSpace.display != com.galaxyrio.gracelauncher.data.PrivateSpaceDisplay.NormalApp &&
+                privateSpaceState.supported && privateSpaceState.user != null
+        }
+        val recentFolder = launcher.recentlyInstalledFolder(recentFolderName)
+            .takeIf { state.settings.listAppearance.showRecentlyInstalled }
+        val usageRanking = state.usage.ranking.takeIf {
+            state.settings.digitalWellbeing.enabled && state.settings.digitalWellbeing.sortApps && state.usage.hasAccess
+        }.orEmpty()
+        val categories = launcher.appCategories
+        val categoryMembers = categories.associate { category ->
+            category.key to launcher.categoryItems(category).mapNotNull(launcher::findItem)
+        }
+        AppListModel(
+            appListApps, state.folders,
+            privateFolder = privateFolder, privateExpanded = false, privateApps = emptyList(),
+            recentlyInstalledFolder = recentFolder,
+            workFolder = state.workFolder, workExpanded = workExpanded, workApps = workApps,
+            usageRanking = usageRanking,
+            appList = state.settings.listAppearance.appList,
+            categories = categories, categoryItems = categoryMembers,
+            headphones = modelHeadphones, minuteOfDay = modelTime.hour * 60 + modelTime.minute,
+            dayOfWeek = modelTime.dayOfWeek,
+        )
     }
     val drawerState = rememberLazyListState()
     // 过渡生命周期：退后台清未决过渡（已提交锁屏保留黑场直至亮屏）；回前台清残留
@@ -482,6 +544,11 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
             "GraceButton perform action=" + target.action.name + " key=" + target.itemKey +
             " enabled=" + target.enabled + " active=" + target.active +
             " anim=" + buttonSettings.animationsEnabled + " transition=" + buttonState.active)
+        // 审计修缮（CODE_AUDIT_2026-10-16 一-3）：SearchSettings.enabled 此前全仓无读取方
+        // —— 设置页「搜索」总开关纯存储，关掉后搜索入口（按钮/手势）照样能开。
+        // 门禁放在 markInstantEntrance 之前，避免禁用态还触发英雄过渡。
+        if (target.action == com.galaxyrio.gracelauncher.data.GraceButtonAction.Search &&
+            !state.settings.searchSettings.enabled) return
         if (!target.active || buttonState.active) return
         buttonState.markInstantEntrance(fromButton, buttonSettings.animationsEnabled, target.action)
         when (target.action) {
@@ -699,7 +766,12 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
         val safeHeight = (maxHeight - statusBarHeight - bottomInset).coerceAtLeast(0.dp)
         val regularHomeTop = (safeHeight * if (safeHeight < 600.dp) 0.12f else 0.32f).coerceIn(24.dp, 320.dp)
         val homeTop = statusBarHeight + regularHomeTop
-        val drawerTop = statusBarHeight + safeHeight * 0.28f
+        // G-16（上游 1.3.1 LauncherScreen.kt:1271-1273 同构）：alignWithHome=true 时抽屉
+        // 起始高度 = 首页内容顶部（HomeScreen 的 resolvedTop 经 onContentTop 回报）；
+        // 默认 false 时保持原公式（statusBarHeight + safeHeight * 0.28f）逐字不变。
+        var homeContentTop by remember { mutableStateOf<androidx.compose.ui.unit.Dp?>(null) }
+        val drawerTop = homeContentTop?.takeIf { state.settings.listAppearance.appList.alignWithHome }
+            ?.coerceAtLeast(statusBarHeight + 8.dp) ?: (statusBarHeight + safeHeight * 0.28f)
         // v2.9.159（User 实锤"调了字母表上下限位置不生效"）：此前 railHeight / railTop 是
         // 硬编码常量（(letters+1)*18dp 与 safeHeight*0.39），AlphabetAppearance 的
         // topPercent / bottomPercent 只在设置页预览里算，桌面根本没读 → 调了纹丝不动。
@@ -727,15 +799,17 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
             // 上游 1.2.2（P9c）：桌面应用类别行 —— 按 showOnHome + 条件（耳机/时间段）过滤，
             // 成员用 LauncherUiState.categoryItems 的规则计算（手动/通知/最近安装/常用应用）。
             val headphonesConnected = com.galaxyrio.gracelauncher.ui.home.rememberHeadphonesConnected().value
+            // 上游 1.3.1：类别「星期条件」（daysOfWeek）—— 跨零点必须重算，故把当天星期并入 remember key。
+            val today = java.time.LocalDate.now().dayOfWeek
             val categoryRows = remember(
-                state.settings, state.apps, state.favoriteOrder, state.notifications, headphonesConnected,
+                state.settings, state.apps, state.favoriteOrder, state.notifications, headphonesConnected, today,
             ) {
                 val launcher = state.toLauncherUiState()
                 val now = java.time.LocalTime.now()
                 launcher.appCategories
                     // 内置「收藏」类别不进桌面：收藏区本身已是一行，避免重复展示
                     .filter { it.id != com.galaxyrio.gracelauncher.data.FavoritesCategoryId }
-                    .filter { it.showOnHome && it.isVisible(headphonesConnected, now.hour * 60 + now.minute) }
+                    .filter { it.showOnHome && it.isVisible(headphonesConnected, now.hour * 60 + now.minute, today) }
                     .map { category ->
                         category to launcher.categoryItems(category)
                             .mapNotNull { key -> state.apps.firstOrNull { it.key == key } }
@@ -752,9 +826,14 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
                             + " shown=" + rows.size + " [" + shown + "]")
                 }
             }
+            // G-10（上游 1.3.1 HomeScreen.kt:451）：收藏行使用时长文本（逐项 favoriteUsageLabel）。
+            // 数字健康 enabled/showUsage/usageAccess 任一不满足时 map 为空 → 渲染与旧版逐字一致。
+            val favoriteUsage = com.galaxyrio.gracelauncher.ui.components.favoriteUsageLabels(
+                state.favoriteItems, state.toLauncherUiState())
             if (state.homeReady) HomeScreen(
                 favorites = state.favoriteItems,
                 categoryRows = categoryRows,
+                usageLabels = favoriteUsage,
                 homeLayout = state.settings.homeLayout,
                 clockEnabled = state.settings.clockEnabled,
                 clockStyle = state.settings.clockStyle,
@@ -772,7 +851,9 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
                         performGestureAction(state.settings.homeGestures.target(gesture), origin, fromButton = false)
                     }
                 },
-                allowHapticFeedback = true,
+                // 审计修缮（CODE_AUDIT_2026-10-16 一-8）：此前硬编码 true，设置页关掉
+                // 「桌面触感」桌面仍震 —— 设置项语义与实际行为不符。改读真实设置值。
+                allowHapticFeedback = state.settings.allowHapticFeedback,
                 onLaunchApp = { app -> launchApp(app) },
                 onAppDetails = viewModel::openAppDetails,
                 onAppShortcuts = { app, bounds -> overlay = LauncherOverlay.Shortcuts(app, bounds) },
@@ -815,15 +896,52 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
                 // hasMediaAccess 只用于面板授权引导，不再拦截渲染 —— 授权发生在
                 // 桌面运行期，一次性探测不刷新时原条件会永久隐藏已可用的组件
                 homeMedia = if (state.settings.mediaPlayer) state.homeMedia else null,
-                onMediaCommand = viewModel::controlMedia,
+                onMediaCommand = { sessionId, command ->
+                    // 审计修缮（CODE_AUDIT_2026-10-16 一-2）：mediaAppKey 此前全仓无消费方
+                    // —— 设置页选了「无播放会话时点击播放器打开的应用」落库成功，但闲置
+                    // 播放器点击恒走桥 → MediaSessionRepository.resumeLastPlayer()（恢复
+                    // 上一个播放器），永不读该 key。语义补齐：闲置态 + 用户已配置兜底应用
+                    // → 启动它；应用已卸载/不在列表 → 回落原 resumeLastPlayer（G5 降级）。
+                    val fallbackKey = state.settings.mediaAppKey
+                    val idle = sessionId == com.galaxyrio.gracelauncher.data.media.IdleMediaSessionId &&
+                        command == com.galaxyrio.gracelauncher.data.media.MediaCommand.TogglePlayback
+                    val fallbackApp = if (idle && !fallbackKey.isNullOrBlank())
+                        state.apps.firstOrNull { it.key == fallbackKey } else null
+                    if (fallbackApp != null) launchApp(fallbackApp)
+                    else {
+                        if (idle && !fallbackKey.isNullOrBlank())
+                            ModLog.i("GraceLauncherRoute: mediaAppKey unresolvable, resumeLastPlayer fallback: $fallbackKey")
+                        viewModel.controlMedia(sessionId, command)
+                    }
+                },
                 onDismissMedia = viewModel::dismissMedia,
                 mediaAlwaysVisible = state.settings.mediaAlwaysVisible,
+                // P8 媒体 UI 接线：媒体外观/滑动关闭手感（上游 v1.3.1 HomeScreen 媒体块参数）。
+                // 此前 HomeScreen 侧未传 → 全部吃默认值，设置页选的外观与手感桌面不生效。
+                mediaKeepWhilePlaying = state.settings.mediaKeepWhilePlaying,
+                dismissResistance = state.settings.dismissResistance,
+                dismissThresholdDp = state.settings.dismissThresholdDp,
+                mediaStyle = state.settings.mediaStyle,
+                mediaIconDesign = state.settings.iconDesign?.design ?: IconDesign(),
+                mediaAlbumContainerColor = rememberMediaAlbumContainerColor(
+                    state.homeMedia?.artworkSeedColor, state.settings.toLauncherSettings()),
                 notifications = state.notifications,
                 calendarAgenda = state.settings.calendarAgenda,
                 calendarAboveClock = state.settings.calendarAboveClock,
                 showBatteryPercentage = state.settings.showBatteryPercentage,
                 events = state.events,
+                // 审计修缮：日历「全天事件降权」开关此前
+                // 设置页落库齐全但桌面未消费 —— HomeScreen 恒吃 nextVisibleEvent 第 4 参默认 true。
+                deprioritizeAllDay = state.settings.calendar.deprioritizeAllDay,
                 weather = state.weather.snapshot?.current.takeIf { weatherReady },
+                // G-1（2026-12-20）：时钟区 Tasks.org 任务行（上游 HomeScreen.kt:374-376 同构）：
+                // 任务快照来自模块进程桥；点击任务行与点击时钟日程一致 → 打开日程面板。
+                tasks = state.tasks.tasks,
+                showTasks = state.settings.calendar.tasksOrg.enabled,
+                taskPreferences = state.settings.calendar.tasksOrg,
+                onTaskClick = { overlay = LauncherOverlay.Agenda },
+                // G-16：首页内容顶部位置回报（drawerTop 的 alignWithHome 消费）
+                onContentTop = { homeContentTop = it },
                 modifier = Modifier.retainedPage(visible = !drawerOpen && !searchOpen && !pickerOpen)
                     .graphicsLayer { alpha = 1f - drawerAlpha; translationY = homeLift * pageLiftDistance }
                     .statusBarContentFade()
@@ -883,16 +1001,29 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
                         .mapNotNull { key -> state.apps.firstOrNull { it.key == key } }
                         .filter { it.folderId == null },
                     onLaunch = { app, bounds -> launchApp(app, bounds) },
-                    onDetails = { app -> viewModel.openAppDetails(app) },
+                    // D7：应用堆成员长按 → 应用详情面板（原为直跳系统应用信息页；
+                    // 详情面板内仍有「应用信息」行，能力不丢）。
+                    onDetails = { app ->
+                        overlay = com.galaxyrio.gracelauncher.ui.overlays.LauncherOverlay.AppDetails(app)
+                    },
                     onEdit = { openGraceSettingsInModule(context, "folders") },
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             },
             // P6（B6.3）：抽屉行内通知预览（原版 AppDrawerScreen.kt:152 同构）
             notifications = state.notifications,
+            // 审计修缮（CODE_AUDIT_2026-10-16 一-9）：此前漏传 → 恒吃默认
+            // ShortcutsFoldersSettings()，抽屉行的静默/展开通知预览策略无视用户配置
+            // （首页 Route:767 已传，唯独抽屉没传）。同源传 state.settings.shortcutsFolders。
+            popupSettings = state.settings.shortcutsFolders,
             // 上游同步 v1.1.8 S8a：工作资料（文件夹展开 + 空态设置入口）
             workExpanded = workExpanded && state.workFolder != null,
             onWorkProfileSettings = { openGraceSettingsInModule(context, "") },
+            // G-3：私密空间（成员数据模块暂缺 → 默认折叠；上游 AppDrawerScreen 同参先传齐）
+            privateAppsPublic = state.settings.privateSpace.exposesApps,
+            onPrivateSpaceSettings = { openGraceSettingsInModule(context, "PrivateSpace") },
+            // 模块无 requestPrivateSpace 桌面链路：重试入口回落私密空间设置页
+            onRetryPrivateSpace = { openGraceSettingsInModule(context, "PrivateSpace") },
             // dimfix2：搜索打开时抽屉必须让位（上游 LauncherScreen.kt:998 容器级
             // retainedPage(visible = !fullScreen) 语义）。原实现只挡了 drawerOpen，
             // 搜索浮层底下整张应用列表连字母条一起透出（装机实锤：抽屉启动搜索与
@@ -969,6 +1100,8 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
             // 模块 AlphabetRail 组件本身已带该参数，但此处漏传 → 左侧永远无效。
             leftTouchEnabled = state.settings.listAppearance.leftAlphabet,
             letters = model.letters,
+            // G-3：类别分区在字母条上显示类别图标/名（上游 LauncherScreen AlphabetRail 同参）
+            categorySections = model.categorySections,
             selectedLetter = if (drawerOpen) selectedLetter else null,
             height = railHeight,
             // 上游同步 1.2.0：字母条定位/触摸面拆成两个独立参数 ——
@@ -1029,10 +1162,22 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
                     viewModel.recordSearchApp(app.key)
                     launchApp(app, bounds)
                 },
-                onDetails = viewModel::openAppDetails,
+                // D7：搜索结果长按 → 应用详情面板（上游 LauncherSheets.kt:176 同语义：
+                // onDetails = { onChange(LauncherOverlay.AppDetails(it)) }；搜索层保持打开）。
+                onDetails = { app ->
+                    overlay = com.galaxyrio.gracelauncher.ui.overlays.LauncherOverlay.AppDetails(app)
+                },
                 onDismiss = { searchOpen = false },
                 enterAlpha = searchAlpha,
                 queryState = searchQuery,
+                // G-8（v1.2.4 搜索补齐）：联系人/网络搜索与搜索引擎配置直读宿主设置快照。
+                searchSettings = state.settings.searchSettings,
+                // hostContext（宿主 Context）：联系人 provider / 默认浏览器解析 —— 宿主进程里
+                // LocalContext 是模块资源 Context，没有宿主包/数据语义（M3 接缝）。
+                hostContext = hostContext,
+                // 搜索栏尾部设置按钮 → 模块设置页 Search（openGraceSettingsInModule 自带
+                // runCatching + FLAG_ACTIVITY_NEW_TASK，page 由 MainActivity→SettingsActivity 透传）。
+                onSettings = { openGraceSettingsInModule(hostContext, "Search") },
             )
         }
 
@@ -1109,6 +1254,26 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
             )
         }
 
+        // ---- D8-3：通知弹层显式状态投影（G1 / G4 / G5）----
+        // G1：权限位唯一来源是 BridgeInbox.refreshMediaAccess() →
+        //     PermissionGate.notificationAccessReady(application)（读 Settings.Secure 全局键），
+        //     宿主进程绝不调 isNotificationListenerAccessGranted(模块component) / MediaAccess.isGranted()。
+        // G4：显式 NotificationBridgeStatus，禁止 runCatching{}.getOrDefault(false) 静默折叠；
+        //     若上游桥已填充 Stale/Error（NLS 解绑 / 解码失败）则优先尊重，不清行。
+        // G5：PermissionRequired 时只隐藏通知区，ShortcutPopup 其余功能（快捷方式/菜单行）照常。
+        val notificationPopupStatus = when {
+            !state.hasMediaAccess -> NotificationBridgeStatus.PermissionRequired
+            state.notificationBridgeStatus == NotificationBridgeStatus.Stale ||
+                state.notificationBridgeStatus == NotificationBridgeStatus.Error -> state.notificationBridgeStatus
+            state.notifications.values.any { it.isNotEmpty() } -> NotificationBridgeStatus.Ready
+            else -> NotificationBridgeStatus.Connecting
+        }
+        val notificationPopupVisible = notificationPopupStatus != NotificationBridgeStatus.PermissionRequired
+        val notificationInteractive = notificationPopupStatus == NotificationBridgeStatus.Ready
+        val notificationStatusMessage = when (notificationPopupStatus) {
+            NotificationBridgeStatus.Stale, NotificationBridgeStatus.Error -> stringResource(R.string.notification_unavailable)
+            else -> null
+        }
         // ---- 弹层编排（P4 + P6）：ShortcutPopup / HomeWidgetPanel / Agenda / IconPacks ----
         LauncherOverlays(
             overlay = overlay,
@@ -1118,6 +1283,20 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
             hasShortcutAccess = state.hasShortcutAccess,
             menuEntriesProvider = menuEntriesProvider,
             onChange = { overlay = it },
+            // D8-3：上游 LauncherSheets.kt:227 ownNotificationsFor(app, expanded = true) 等价注入。
+            // 数据/图标/状态全走显式投影；无权限时传空表降级（G5），不清空其他弹层内容。
+            notifications = if (notificationPopupVisible) state.notifications else emptyMap(),
+            notificationIcons = if (notificationPopupVisible) state.notificationIcons else emptyMap(),
+            notificationInteractive = notificationInteractive,
+            notificationStatusMessage = notificationStatusMessage,
+            // 可编译子集：真实通知 actions 尚未跨桥（D8-1/D8-2），动作按钮降级为
+            // 「清除通知」命令 —— 可点、走既有桥命令、失败由系统快照回流自然消行。
+            notificationActionLabel = stringResource(R.string.notification_dismiss),
+            onOpenNotification = { note -> viewModel.openNotification(note.key, note.revision) },
+            onDismissNotification = { note -> viewModel.dismissNotification(note.key, note.revision) },
+            onNotificationAction = { note -> viewModel.dismissNotification(note.key, note.revision) },
+            dismissResistance = state.settings.dismissResistance,
+            dismissThresholdDp = state.settings.dismissThresholdDp,
             // 上游同步 v1.1.8 S8b：弹层行文字可见性跟随列表外观
             showNames = state.settings.listAppearance.showNames(favorites = false),
             // P6：时钟长按面板的附属特性开关行组（原版 HomeWidgetSheet non-custom 尾部）
@@ -1151,18 +1330,50 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
             },
             // P6（B6.2）：日程 + 天气面板
             agenda = {
+                // D13：AgendaSheet 的外观参数与 SplitButton 状态面此前未接，恒吃默认值
+                // → 日程外观设置页改了桌面无效，创建行也永远退化为「新建事件」。
+                // 与 details 槽同构：状态用适配器全量投影，动作从 shim 覆盖。
+                val agendaState = remember(state) { state.toLauncherUiState() }
+                val agendaActions = remember(viewModel) {
+                    GraceFavoritesShim.actions(viewModel).copy(
+                        // SplitButton 切换事件/任务时只写 agendaAppearance；投影回宿主
+                        // GraceHomeSettings，避免只改内存草稿（其余字段原样保留）。
+                        updateSettings = { transform ->
+                            viewModel.updateSettings { host ->
+                                host.copy(agendaAppearance =
+                                    transform(host.toLauncherSettings()).agendaAppearance)
+                            }
+                        },
+                        // G-1（2026-12-20）：Tasks.org 任务动作 —— 全部接到宿主 VM：
+                        // 读/观察/完成写 provider 由模块进程 TasksBridge 执行（READ/WRITE_TASKS
+                        // 仅模块持有，契约 G1）；打开任务/应用/授权引导为宿主可直接发起的 Intent。
+                        newTask = { viewModel.newTask() },
+                        openTasks = { viewModel.openTasks() },
+                        getTasks = { viewModel.getTasks() },
+                        openTask = { task -> viewModel.openTask(task) },
+                        completeTask = { task -> viewModel.completeTask(task) },
+                        refreshTasks = { viewModel.refreshTasks() },
+                        requestTasksAccess = { viewModel.requestTasksAccess() },
+                        openTasksAccessSettings = { viewModel.openTasksAccessSettings() },
+                    )
+                }
                 AgendaSheet(
                     events = state.events,
                     weather = state.weather,
                     weatherEnabled = state.settings.weatherEnabled,
                     weatherForecastDays = state.settings.weatherForecastDays,
                     calendarAgenda = state.settings.calendarAgenda,
+                    deprioritizeAllDay = state.settings.calendar.deprioritizeAllDay,
+                    agendaAppearance = state.settings.agendaAppearance,
+                    uiState = agendaState,
+                    actions = agendaActions,
                     scheduleStatus = state.scheduleStatus,
                     onRefreshAgenda = viewModel::refreshAgenda,
                     onRefreshWeather = viewModel::refreshWeather,
                     onOpenWeather = { AgendaIntents.openWeatherApp(hostContext) },
                     onRequestCalendar = { viewModel.openCalendarApp() },
-                    onOpenEvent = { AgendaIntents.openEvent(hostContext, it) },
+                    // 设置页选定的日历应用定向打开事件；不可用由 AgendaIntents 回落系统默认（G5）。
+                    onOpenEvent = { AgendaIntents.openEvent(hostContext, it, state.settings.calendar.appPackage) },
                     onNewEvent = { AgendaIntents.newEvent(hostContext) },
                     onDismiss = { overlay = null },
                 )
@@ -1197,11 +1408,65 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
                     onDone = { overlay = null },
                 )
             },
+            // D7（2026-12-07）：上游 AppDetails 全家挂载槽。
+            //   uiState 用 GraceLauncherUiStateAdapter.toLauncherUiState()（全量投影：
+            //   settings / shownShortcutKeys / savedShortcutKeys / folders / categories）；
+            //   actions 的详情/弹层编辑动作由 LauncherDetailsOverlays 用 AppDetailsActions
+            //   的真实实现整体覆盖（LauncherActions 默认 lambda 拿不到 Context）。
+            // G-2（2026-12-20）：
+            //   - hostContext（宿主 Context）给数据层：LocalContext 是模块资源 Context，
+            //     其数据库/SP 目录宿主进程不可写；
+            //   - hostScope 用路由级长生命周期 scope：hideApp/deleteFolder/updateSettings 等
+            //     在 onChange(null) 关闭弹层后仍要完成写库（弹层级 rememberCoroutineScope 会随组合取消）；
+            //   - onRequestPopupWidgetPicker：弹层编辑器「添加小组件」→ 复用 addPopupWidgetRequests
+            //     同款流程（关弹层 → 加载 provider → popupPickerOwner 打开弹层模式 WidgetPicker）。
+            details = { detailOverlay ->
+                val detailState = remember(state) { state.toLauncherUiState() }
+                val detailActions = remember(viewModel) {
+                    GraceFavoritesShim.actions(viewModel).copy(
+                        // 移除已保存快捷方式：宿主 ShortcutSync.removeShortcut 落 Room +
+                        // dismissShortcut + 清图标设计（ShortcutSync.kt:318）。它内部异步
+                        // launch 且返回 Unit，故此处恒 true —— AppDetailsSheet 的确认框
+                        // 据此关闭；真实移除在 IO 协程完成（失败已在内部 ModLog）。
+                        removeShortcut = { app -> viewModel.removeShortcut(app); true },
+                    )
+                }
+                com.galaxyrio.gracelauncher.ui.overlays.LauncherDetailsOverlays(
+                    overlay = detailOverlay,
+                    uiState = detailState,
+                    actions = detailActions,
+                    onChange = { overlay = it },
+                    onLaunchApp = { app -> launchApp(app) },
+                    // 消费段：saved_shortcuts.showInAppList / renames 落库后触发宿主重装饰
+                    // （AppsLoader 的 decorate 读取这两个快照，非 Flow 观察）。
+                    onShortcutVisibilityChanged = { viewModel.refreshApps() },
+                    hostContext = hostContext,
+                    hostScope = scope,
+                    onRequestPopupWidgetPicker = { ownerKey ->
+                        drawerOpen = false
+                        selectedLetter = null
+                        searchOpen = false
+                        overlay = null
+                        editingHome = false
+                        pickerOpen = false
+                        popupWidgetReturn = null
+                        viewModel.loadWidgetProviders()
+                        popupPickerOwner = ownerKey
+                    },
+                )
+            },
             // folders 阶段：文件夹弹层（原版 LauncherSheets.kt:164-197；成员路由层解析）
             folder = {
                 // 分发保证 slot 仅在 overlay is Folder 时组合
                 val folderOverlay = overlay as LauncherOverlay.Folder
+                // G-3（2026-12-20）：内置文件夹（最近安装 / 私密空间）不在 Room folders 表 →
+                // 用 overlay 携带的即时 folder（LauncherUiState.recentlyInstalledFolder 派生），
+                // 否则找不到会立刻把弹层关掉（最近安装 点开无反应）。
                 val folder = state.folders.firstOrNull { it.id == folderOverlay.folder.id }
+                    ?: folderOverlay.folder.takeIf {
+                        it.id == com.galaxyrio.gracelauncher.data.RecentlyInstalledFolderId ||
+                            it.id == com.galaxyrio.gracelauncher.data.PrivateSpaceFolderId
+                    }
                 if (folder == null) {
                     // 原版 LauncherSheets.kt:172-174：文件夹已删 → 关闭弹层
                     androidx.compose.runtime.LaunchedEffect(folderOverlay.folder.id) { overlay = null }
@@ -1225,6 +1490,12 @@ private fun GraceLauncherRouteContent(viewModel: GraceHomeViewModel, hostActivit
                         onEdit = {
                             overlay = null
                             openGraceSettingsInModule(context, "folders")
+                        },
+                        // D7：文件夹长按 → 文件夹详情面板（上游 LauncherSheets.kt:211-216）。
+                        // 上游 returnTo 仅对内置档案文件夹（私密/工作/最近安装）非 null，
+                        // 普通用户文件夹为 null —— 详情关闭即回桌面，不回弹文件夹弹层。
+                        onDetails = { member ->
+                            overlay = com.galaxyrio.gracelauncher.ui.overlays.LauncherOverlay.AppDetails(member)
                         },
                         onDismiss = { overlay = null },
                     )

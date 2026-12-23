@@ -4,7 +4,6 @@ import android.text.format.DateFormat
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +31,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
@@ -47,7 +45,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.onLongClick as semanticOnLongClick
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,6 +109,8 @@ internal fun HomeClockHeader(
     showTasks: Boolean = false,
     onTaskClick: (TaskItem) -> Unit = {},
     taskPreferences: TasksPreferences = TasksPreferences(),
+    onCalendarClick: () -> Unit = onDateClick,
+    onCalendarLongClick: (() -> Unit)? = null,
 ) {
     val regions = clockStyle.regions ?: if (showTasks) clockStyle.resolvedRegions(calendarAboveClock) else null
     if (regions == null) {
@@ -173,9 +172,9 @@ internal fun HomeClockHeader(
         val calendarLocale = remember(locale, useLatinLetters) { clockCalendarLocale(locale, useLatinLetters) }
         val action = when (element) {
             ClockElement.Clock -> onClockClick
-            ClockElement.Weekday, ClockElement.Date -> onDateClick
+            ClockElement.Weekday, ClockElement.Date -> onCalendarClick
             ClockElement.Weather -> onWeatherClick
-            ClockElement.Battery -> null
+            ClockElement.Battery -> ({}) // no-op: swallows the tap so the row's agenda action does not fire
         }
         val description = when (element) {
             ClockElement.Weekday, ClockElement.Date -> stringResource(R.string.date_calendar_action,
@@ -190,19 +189,17 @@ internal fun HomeClockHeader(
             ClockElement.Battery -> "${dateTag}_battery"
             ClockElement.Weather -> "home_weather"
         }
-        // Compact rows own their agenda action; only weather keeps an independent pointer target.
+        // Compact rows own their agenda action; date, weekday, battery and weather keep their own pointer targets.
         val contentModifier = elementModifier.testTag(tag).then(
-            if (!primary || element == ClockElement.Weather) Modifier else Modifier
+            if (element == ClockElement.Weather || (!primary && element != ClockElement.Weekday && element != ClockElement.Date && element != ClockElement.Battery)) Modifier else Modifier
                 .then(if (description == null) Modifier else Modifier.semantics { contentDescription = description })
-                .then(if (interactive && action != null) Modifier.combinedClickable(
+                .then(if (interactive) Modifier.combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(color = appearance.text),
                     role = Role.Button,
-                    onClick = action, onLongClick = onLongClick,
-                ) else if (interactive) Modifier
-                    .pointerInput(onLongClick) { detectTapGestures(onLongPress = { onLongClick() }) }
-                    .semantics { semanticOnLongClick { onLongClick(); true } }
-                else Modifier),
+                    onClick = action,
+                    onLongClick = if (element == ClockElement.Weekday || element == ClockElement.Date) onCalendarLongClick ?: onLongClick else onLongClick,
+                ) else Modifier),
         )
         when (element) {
             ClockElement.Clock -> ClockRegionTime(now, primary, showSeconds, clockActive,
@@ -565,7 +562,10 @@ internal fun ClockRegionItemMotion(content: @Composable (Modifier) -> Unit) {
     val position = target?.let {
         animateOffsetAsState(it, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "clockRegionItemPosition")
     }
-    Box(Modifier.onPlaced { target = it.positionInParent() }) {
+    Box(Modifier.onPlaced {
+        // Lazy layouts can dispatch placement while deactivating an item for reuse.
+        if (it.isAttached) target = it.positionInParent()
+    }) {
         content(Modifier.graphicsLayer {
             val currentTarget = target
             val offset = if (position != null && currentTarget != null) position.value - currentTarget else Offset.Zero

@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -60,6 +61,7 @@ import com.homemode4miui.R // P4：模块 namespace，R 类随之（原版为 co
 import android.content.ComponentName
 import com.galaxyrio.gracelauncher.data.HomeLayout
 import com.galaxyrio.gracelauncher.data.LauncherApp
+import com.galaxyrio.gracelauncher.data.notifications.AppNotification
 import com.galaxyrio.gracelauncher.ui.GracePopupActions
 import com.galaxyrio.gracelauncher.ui.components.AppIcon
 import com.galaxyrio.gracelauncher.ui.components.LauncherIcon
@@ -78,6 +80,20 @@ sealed interface LauncherOverlay {
     // folders 阶段：文件夹弹层（原版 LauncherOverlay.Folder；成员在路由层解析）
     data class Folder(val folder: com.galaxyrio.gracelauncher.data.LauncherFolder,
         val anchor: Rect, val reveal: ShortcutRevealState = ShortcutRevealState()) : LauncherOverlay
+    // ---- P5b（2026-12-07，User 拍板回填）：AppDetailsSheet 依赖的上游 overlay 分支 ----
+    // 上游 LauncherSheets.kt:56-66 逐字签名。模块原 P4 裁剪版无这些分支，
+    // 导致 AppDetailsSheet 体内 8 处 onChange(LauncherOverlay.Xxx) 无处落地。
+    data class AppDetails(val app: LauncherApp, val popupOwner: LauncherApp? = null,
+        val returnTo: Folder? = null, val fromAppList: Boolean = false) : LauncherOverlay
+    data class IconDesigner(val app: LauncherApp, val popupOwner: LauncherApp? = null,
+        val returnTo: Folder? = null, val fromAppList: Boolean = false) : LauncherOverlay
+    data class EditPopup(val app: LauncherApp, val fromAppList: Boolean = false) : LauncherOverlay
+    data class FolderSettings(val folderId: String) : LauncherOverlay
+    data class Categories(val app: LauncherApp, val fromAppList: Boolean = false) : LauncherOverlay
+    data class CategoryApps(val name: String) : LauncherOverlay
+    /** 上游 Homepage = 模块既有的「编辑收藏」全屏页（同一 initialAppKey 语义）。 */
+    data class Homepage(val initialAppKey: String? = null) : LauncherOverlay
+    data object Settings : LauncherOverlay
 }
 
 @Composable
@@ -113,6 +129,26 @@ fun LauncherOverlays(
     favorites: (@Composable (String?) -> Unit)? = null,
     // folders 阶段：文件夹弹层 slot（路由层组装 FolderPopup）
     folder: (@Composable () -> Unit)? = null,
+    // P5b：上游 AppDetails / IconDesigner / EditPopup / Categories / CategoryApps /
+    //   FolderSettings / Settings / Homepage 分支的挂载槽。
+    //   真实实现见 LauncherSheets.kt 的 `LauncherDetailsOverlays`（内部用 LauncherSheetHost
+    //   同窗口承载，**绝不使用 ModalBottomSheet**）。路由层未接线时为 null —— 该 overlay
+    //   不渲染任何内容（降级不崩溃，M7）。
+    details: (@Composable (LauncherOverlay) -> Unit)? = null,
+    // ---- D8-3：通知数据/状态/动作由 Route 注入（上游 LauncherSheets.kt:227 的
+    //   `uiState.ownNotificationsFor(overlay.app, expanded = true)` 等价物）----
+    // 全部带默认值：未接线的调用点（设置页预览等）零行为变化。
+    // 契约 M3：宿主状态适配留在 Route，本文件只做分发，不出现权限判定逻辑。
+    notifications: Map<String, List<AppNotification>> = emptyMap(),
+    notificationIcons: Map<String, ImageBitmap> = emptyMap(),
+    notificationInteractive: Boolean = true,
+    notificationStatusMessage: String? = null,
+    notificationActionLabel: String? = null,
+    onOpenNotification: (AppNotification) -> Boolean = { false },
+    onDismissNotification: (AppNotification) -> Boolean = { false },
+    onNotificationAction: (AppNotification) -> Unit = {},
+    dismissResistance: Int = 75,
+    dismissThresholdDp: Int = 72,
     // 上游同步 v1.1.8 S8b：弹层行文字可见性（listAppearance.showNames(favorites = false)）
     showNames: Boolean = true,
 ) {
@@ -125,6 +161,21 @@ fun LauncherOverlays(
             // 上游同步 v1.1.8 S8b：弹层行样式/名字可见性跟随列表外观
             showNames = showNames,
             menuEntries = menuEntriesProvider(overlay.app),
+            // D7：上游 LauncherSheets.kt:231 逐字 —— 弹层内长按成员 → 应用详情面板
+            //（popupOwner = 弹层宿主，用于"编辑弹层"行回落到宿主而非成员）。
+            onDetails = { onChange(LauncherOverlay.AppDetails(it, overlay.app)) },
+            // D8-3：上游 LauncherSheets.kt:227 ownNotificationsFor(app, expanded = true)
+            // 在本模块的等价投影（Route 按包名切片，不改上游 UI 文件）。
+            notifications = notifications[overlay.app.packageName].orEmpty(),
+            notificationIcons = notificationIcons,
+            notificationInteractive = notificationInteractive,
+            notificationStatusMessage = notificationStatusMessage,
+            notificationActionLabel = notificationActionLabel,
+            onOpenNotification = onOpenNotification,
+            onDismissNotification = onDismissNotification,
+            onNotificationAction = onNotificationAction,
+            dismissResistance = dismissResistance,
+            dismissThresholdDp = dismissThresholdDp,
         )
         LauncherOverlay.HomeWidgetMenu -> HomeWidgetPanel(layout, apps, actions, custom = false,
             onDismiss = { onChange(null) }, onNavigate = onChange, p6 = widgetMenuExtras)
@@ -137,6 +188,14 @@ fun LauncherOverlays(
         is LauncherOverlay.Favorites -> favorites?.invoke(overlay.initialAppKey)
         // folders 阶段：文件夹弹层（原版 LauncherSheets.kt:164-197）
         is LauncherOverlay.Folder -> folder?.invoke()
+        // P5b：上游 AppDetails 全家（LauncherSheets.kt:261-272 的 ModalBottomSheet 段
+        //   已由 LauncherDetailsOverlays 用 LauncherSheetHost 同窗口等价实现）
+        is LauncherOverlay.AppDetails, is LauncherOverlay.IconDesigner, is LauncherOverlay.EditPopup,
+        is LauncherOverlay.Categories, is LauncherOverlay.CategoryApps, is LauncherOverlay.FolderSettings,
+        LauncherOverlay.Settings -> details?.invoke(overlay)
+        // P5b：上游 Homepage(initialAppKey) = 模块既有的「编辑收藏」全屏页（同一语义，
+        //   路由层以 GraceFavoritesShim 组装），直接走 favorites 槽。
+        is LauncherOverlay.Homepage -> favorites?.invoke(overlay.initialAppKey)
     }
 }
 
@@ -261,17 +320,19 @@ internal fun PanelAction(
     iconTextSpacing: Dp = 23.dp,
     summary: String? = null,
     trailing: (@Composable () -> Unit)? = null,
+    iconRotation: Float = 0f,
+    onClickLabel: String? = null,
     onClick: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(iconColumnWidth), contentAlignment = Alignment.Center) {
-            LauncherIcon(symbol, Modifier.size(23.dp).testTag("$tag:icon"))
+            LauncherIcon(symbol, Modifier.size(23.dp).rotate(iconRotation).testTag("$tag:icon"))
         }
         Spacer(Modifier.width(iconTextSpacing))
         Column(Modifier.weight(1f)) {

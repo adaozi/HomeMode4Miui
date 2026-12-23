@@ -1510,3 +1510,140 @@ renders several rows"*），每行的图标形状/缩放/名字/手势与收藏�
   确认链路（正式使用时由用户自己在系统设置里授权）。
 
 **用户授权路径**：设置 → 应用 → 特殊应用权限 → 使用情况访问 → **HomeMode4Miui** → 允许。
+
+---
+
+## D11 首页设置项与布局对齐上游 v1.3.1（d11-homesettings，2026-12-07）
+
+### 已落盘
+
+- **新建** `ui/settings/HomeScreenSettings.kt` / `ui/settings/ScreenSettings.kt`（上游逐字，仅 `R` 改 `com.homemode4miui.R` + 新文案用 `grace_` 前缀，M4）。
+- `data/HomeLayout.kt`：+`enabled` / `disableScrolling` / `disableStretch`（1.3.0 首页总开关 / 锁滚动 / 关拉伸）。
+- `data/AppListLayout.kt`：+`alignWithHome`（1.3.0 应用列表高度与首页对齐）。
+- `data/LauncherSettings.kt`：+`rememberScreenPosition`（1.3.0 记住桌面位置）。
+- `data/LauncherDatabase.kt`：entity +`rememberScreenPosition`，`version 34 → 35`，**追加** `Migration34To35`（`ALTER TABLE launcher_settings ADD COLUMN rememberScreenPosition INTEGER NOT NULL DEFAULT 0`），未改已有迁移链。
+- `data/LauncherSettingsRepository.kt` / `bridge/GraceSettingsBridge.kt`（encode/decode/applyDelta）/ `data/GraceHomeSettings.kt`（字段 + `KEY_REMEMBER_SCREEN_POSITION` + load/save）/ `data/GraceSettingsRepository.kt`（mutate/seed/toGraceSettings 三处）/ `grace/GraceLauncherUiStateAdapter.kt` —— `rememberScreenPosition` **5 落点全通**（grep 实证命中 8 文件）。
+- `data/ListAppearance.kt`：对齐上游 1:1（+`ListTextAppearance` 类型 + `wallpaperEffectsOnHome` / `hideSymbol` / `symbolText` / `notificationText` / `notificationTitle` / `notificationBody`）。
+- **新建** `data/NotificationTextAppearance.kt`（上游逐字）。
+- `data/ShortcutsFoldersSettings.kt`：+10 个通知显示策略 boolean（`reduceRepeatedSenders` / `notificationActions` / `notificationDirectReply` / `notificationSuggestedReplies` / `notificationProgress` / `widerNotificationDetails` / `centerNotificationIcons` / `showAbsoluteNotificationTime` / `showNotificationPopupButton` / `compactNotificationArrow`），encode/decode 双向覆盖，decode 全 `optBoolean` + 上游默认值（G5）。
+- `ui/settings/LauncherSettingsScreen.kt`：`SettingsPage` +`HomeScreen` / `Screens` + 两条路由分支。
+- `ui/settings/ProductivitySettings.kt`：「高级」组 +2 入口，组计数 3 → 5。
+- `res/values/strings.xml` + `values-zh-rCN/strings.xml`：6 条 `grace_*` 新文案。
+
+### 待办（跨批次，本批不处理）
+
+- [ ] **遗留：`allowScreenRotation` 未进 `GraceHomeSettings`**（历史遗漏，非 D11 引入）。设置页「页面」页已能改（走 `LauncherSettings` + 桥 + Room），但桌面 SP 模型 `data/GraceHomeSettings.kt` 无该字段、`GraceHomeSettingsStore` 无对应 KEY、`GraceSettingsRepository` 三处映射无该列、`GraceLauncherUiStateAdapter.toLauncherSettings()` 无该行 → **桌面侧恒读上游默认值 `true`**。修法：照 `rememberScreenPosition` 的 5 落点原样补一遍（落点 ④⑤ 最易漏）。
+- [ ] **遗留：`ListAppearanceSettings.kt`(491) / `ListAppearancePreview.kt`(79) / `ListAppearancePreviewPopup.kt`(267) 未移植** —— 阻塞于 `ui/components/NotificationShadeBlur.kt`（3 符号）、`ui/components/AppListSectionHeader.kt`、`ui/PopupGestureActions.kt`（`performPopupGesture` / `resolvePopupGesture`）、`data/notifications/NotificationInteractions.kt`（`AppNotificationAction` / `NotificationActionResult`）。已剥离归 D8-4。
+- [ ] **遗留：`rememberScreenPosition` 无桌面消费方** —— 上游消费点 `ui/ScreenPositionEffect.kt`（整文件，模块无）+ `ui/LauncherScreen.kt:910-917`；模块无 `LauncherScreen.kt`，待 D2。
+- [ ] **遗留：`alignWithHome` 无 UI 入口** —— 上游开关在 `ui/overlays/ItemSelectionScreen.kt:262`（`AppListEditorScreen`），模块无应用列表编辑器；桌面消费点 `ui/LauncherScreen.kt:1272`。待 D12。
+- [ ] **遗留：`homeLayout.enabled` / `disableScrolling` / `disableStretch` 无桌面消费方** —— 上游消费点 `ui/LauncherScreen.kt:690` / `:904`、`ui/home/HomeScreen.kt:249` / `:265`；模块 `rememberLauncherListGestureConnection`（`ui/components/LauncherListGestures.kt:65`）缺 `locked` / `protectSwipeUp` / `protectSwipeDown` / `onPullReady` 四参。待 D2。
+
+
+---
+
+## v2.9.188-gap-v1.2.4：GAP_TO_V1.2.4 差距整改（2026-12-20）
+
+> 目标：按 `docs/GAP_TO_V1.2.4.md` 的 G-1 ~ G-16 逐项闭环；3 批子 agent 并行实施，主 agent 统一串行构建验收。
+> 产物：`.build/out/HomeMode4Miui-v2.9.188-gap-v1.2.4-204.apk`（versionCode 204）；`./gradlew :app:assembleRelease` ✅。
+
+### 已闭环
+
+- **G-1 Tasks.org 任务链路**：新建模块进程 `bridge/TasksBridge.kt`（READ/WRITE_TASKS 在模块进程，G1；策略/刷新/完成命令 + `ACTION_TASKS`/`ACTION_TASK_RESULT` 快照）；`BridgeContract` 加 `ACTION_TASKS/ACTION_TASK_RESULT/Cmd.TASKS_SYNC_POLICY/TASKS_REFRESH/TASK_COMPLETE`；`GraceHomeUiState` + `tasks/completingTaskIds`、adapter 映射、`BridgeInbox` 策略观察/合并窗口/完成回执；`AgendaSheet` 恢复任务区（无日期任务/按日混排/连接提示/创建按钮/空态）；`HomeScreen` 时钟任务行；设置路由 `TasksOrg/TaskLists` + `CalendarSettings` Tasks 分组入口（`TasksSettings` 不再有页无入口）。所有策略/读取/写在模块进程（manifest 已有权限声明），宿主只投影 + 发无需权限 Intent。
+- **G-2 详情面板动作**：`ui/overlays/AppDetailsActions.kt` `hostOverrides` 一次覆盖 23 个 action（rename/hideApp/setHiddenApps/updatePopup/saveFolder/updateFolder/setFolderAutoHide/setFolderAppStack/deleteFolder/updateSettings/rememberShortcut/addPopupWidget/类别四件套等，宿主 Room/SP 同源写 + widgetId 回收）；`LauncherDetailsOverlays` 注入 `hostContext/hostScope/onRequestPopupWidgetPicker`；Route details 槽接线（路由级 scope 防止弹层销毁取消写库）。
+- **G-3 抽屉分组与排序**：`ui/drawer/AppListModel.kt` 移植上游完整版（类别区 / 私密空间 / 最近安装 / Grace 分组 / `AppListLayout.orderedKeys` / `usageRanking` 排序 / categorySections）；`AppDrawerScreen` 恢复类别标题图标、PrivateApp/PrivateStatus 分支并保留模块定制（scrubfix、folderApps、通知预览、appStackContent 等）；Route 构造新参数；文件夹弹层槽补内置文件夹（最近安装/私密空间）即时解析修复（点开无反应）。
+- **G-4 通知图标 + 桥状态**：`BridgeContract` 通知 wire 升级（`meta{conn,at,ver}`、`ih`、`icons[{h,o,n}]`、`EXTRA_ICON_BLOB`、96px 编码 ≤24KB/≤8 个/≤128KB、8×8+FNV-1a hash、`decodeNotifications` 返回 Result）；`GraceBridgeEngine` conn 随快照发布 + 解密/解绑补发；宿主 `GraceBridgeReceiver` 解码失败不再静默吞（Error + 保留旧快照）；`BridgeInbox` 显式状态机（PermissionRequired/Connecting/Ready/Stale/Error）+ `sameNotifications` iconHash（F10）+ 后台解码 `NotificationIconCache` LRU 64/4MB → `uiState.notificationIcons`；`AppNotificationStore` 加 `iconHash` side-table 字段。Route 既有消费者无需改。
+- **G-5 日程面板 widget 草稿**：`LauncherSettingsRepository.saveAgendaAppearance/discardAgendaWidgetDraft` 逐字移植（事务、保留 lastCreateAction、widgetId 回收列表）；新桥命令 `SAVE_AGENDA_APPEARANCE` + 宿主引擎事务提交（`AgendaWidgetKey` 写/删、draft 删除、`HomeWidgetHost.deleteAppWidgetId` 回收）；`SettingsViewModel.commitAgendaAppearance` 乐观更新 + 命令 + popup 期望校验（防假成功）；`AgendaSheet` 顶部渲染 `agenda_widget`。
+- **G-6 应用重命名**：`AppsLoader.decorate/decorateFolders` 套 `LauncherPreferences.renames()`（original 恒取 `originalLabel`/文件夹名，幂等，图标管线缓存后覆盖 label）；`SettingsSync` 检测 renames/文件夹名变化 → `refreshDecorations` 走 decorateMutex 重装饰；RENAME 即时生效（应用/文件夹/抽屉/搜索/文件夹成员）。
+- **G-7 首页/应用列表编辑器**：`ItemSelectionScreen.kt` 扩展 `SelectionEntry`/`ItemSelectionScreen` 参数并新增 `HomepageEditorScreen`/`AppListEditorScreen`（锁编辑/调高/添加 widget/grace/类别/文件夹/应用堆/移除/排序/内嵌类别与文件夹编辑/AppList 区块排序/最近安装/Grace 设置子页；保留 FavoritesScreen 快捷方式池修复等）；`SettingsViewModel` 补齐 `toggleFavorite`/`reorderFavorites`；设置路由 `Homepage/AppList` + `ProductivitySettings` 两入口（主 agent 应用交接）+ `LauncherSettingsScreen.initialCategoryId`。
+- **G-8 搜索**：移植 `EnglishLabelReader/RussianRomanization/AppSearchNames/SearchNames/AppSearchIndex` + `LauncherApp.englishLabel`（AppsLoader 装饰填充）；`SearchName.score` literal/transliterated 分级 + fuzzy；`AppSearchScreen` 恢复联系人（宿主 `SearchContacts.hasAccess` 门禁 + 头像/号码/点击打开）、网络搜索行（`SearchLauncher`，引擎 URL 校验）、设置按钮；`SearchSettingsScreen` 恢复联系人/网络/引擎（7 项 + Custom 校验）与宿主无权限引导（跳 com.miui.home 应用详情）；新文案放 `res/values*/strings_grace_search.xml`。
+- **G-9 列表分区标题**：新建 `ui/components/AppListSectionHeader.kt`（symbolText 字体/字号/颜色、hideSymbol、symbolHorizontalOffset ±16、类别图标）；`LauncherLayout.listLabelStyle(onWallpaper, text)` 重载；`AppDrawerScreen`/`ListAppearancePreview` 共用；`ListAppearanceSettings` 新增符号 5 控件。
+- **G-10 数字健康**：收藏行渲染 `favoriteUsageLabel`（· usage 小字样式，`LauncherComponents`/`HomeScreen`/`UsageLabel.favoriteUsageLabels`）；抽屉按 `usageRanking` 稳定排序（`enabled && sortApps && hasAccess` 门控）；showUsage/sortApps 开关真实消费。
+- **G-11① 通知动作四开关**：`ShortcutsFoldersSettingsScreen` 新增「通知操作」分组 + 4 行（notificationActions/DirectReply/SuggestedReplies/Progress，字段原有 JSON 桥自动通）；文案 `grace_popup_notification_*`。
+- **G-13 Pin 链路**：`GracePinItemHook.persist` 落库后追加 `FavoritesStore.addPinnedKey`（当前用户 key）+ 自广播 `ACTION_PIN_SAVED` → `ShortcutSync` 刷新收藏序 + force 对账；框架 `PinItemRequest.accept` 补 APPWIDGET(=2) 链（共用 `adoptPinnedWidget`：槽占用/失败放行，成功拦截）。
+- **G-14 图标包到期重试/回调**：`AppsLoader` 在 `refreshApps`/回桌面检查 `iconPacks.consumeDueRetries()` 到期失效目录重刷；注册 `LauncherApps.Callback` 失效图标包缓存（工作资料包变化补刷新）；动态 packageReceiver 同步失效被替换包缓存。
+- **G-15 设置路由占位**：`SettingsPage` 补 `WeatherApp/SearchAppearance/TabletsFoldables/FeedScreen/StatusScreen` 占位路由；`ThemeSettings` 恢复搜索外观入口行（`onSearch`）。
+- **G-16 AppListLayout 三开关**：`ListAppearanceSettings` 新增 showGraceLauncher/showGraceSettings/alignWithHome 三开关；`AppListModel` 真实消费 showGraceLauncher/showGraceSettings；Route 顶部间距消费 `alignWithHome`（false 时公式不变）。
+- **附带**：`ProfileSettingsScreen` 补「设为默认桌面」行（上游 4.3 等价物遗留）。
+
+### 未在本批完成（保留登记）
+
+- **G-11② 弹层手势自定义页（PopupGestureSettingsScreen / PopupGestures.kt / PopupGestureActions.kt + 两入口）**：文件实为上游 1.3.x 增量（v1.2.4 源码无），与 E-5 同源；模块现有 LabPopup 滑距/角度调节；建议随 E-5 一起排期。
+- **G-12 LauncherAppCache 磁盘首帧缓存**：高成本（~400 行 + LauncherApp 字段扩展 + AppsLoader 管线接线），涉及启动期稳定性，本批未动。
+- **G-17 PrivateAppCache**：无「私密空间应用列表」消费方；`RussianRomanization` 已随 G-8 落地并被别名链消费。
+- **E-1 ~ E-8 待决策项**：仍按 `docs/GAP_TO_V1.2.4.md` §5 未动（DB 版本冲突 E-4、返回动画冲突 E-8 等需拍板）。
+
+### 验证
+
+- 编译/打包：`./gradlew :app:assembleRelease` 成功（R8/KSP），产物已拷 `.build/out/HomeMode4Miui-v2.9.188-gap-v1.2.4-204.apk`。
+- 静态核对：无新增 `com.galaxyrio.gracelauncher.R` 引用；无 `ModalBottomSheet` 使用；新文案独立 `grace_` 前缀（search 新文件；drawer/notify 新文案）；未写任何开机脚本；未改 Room 版本号（version 36）；未新增权限声明。
+- 真机回归清单见各子 agent 交付（通知大图标/Stale/Error、Tasks 授权/完成、抽屉类别/使用时长、编辑器动作、重命名、日程 widget 提交与回收、Pin 快捷方式进首页等）。
+
+
+---
+
+## v2.9.189-e4-db-migrations：E-4 迁移号重排 + E-6/E-7/E-8 拍板（2026-12-20）
+
+> 用户决策：E-4 重排迁移号；E-8 仅在不会与既有返回动画同时出现两种动画时同步；E-6/E-7 维持现状；其余 1.3.x 增量待同步 1.3.x 时再考虑。
+> 产物：`.build/out/HomeMode4Miui-v2.9.189-e4-db-migrations-205.apk`（versionCode 205）；`assembleRelease` ✅。
+
+### E-4（已实施）
+
+- `data/LauncherDatabase.kt`：
+  - `LauncherFolderEntity` +`widgetStackJson: String? = null`（`@ColumnInfo(defaultValue = "NULL")`，上游 1.3.1 DB v35 列；本批只对齐 schema，Widget 堆叠功能待 1.3.x）。
+  - `@Database(version = 37)`。
+  - 迁移号对齐上游：`Migration34To35`（folders + widgetStackJson）、`Migration35To36`（launcher_settings + fontShadowJson）、`Migration36To37`（rememberScreenPosition + 旧库自愈补列）。
+  - 新增 `SupportSQLiteDatabase.ensureColumn()`（`PRAGMA table_info` 幂等 ADD COLUMN，SQLite 无 `ADD COLUMN IF NOT EXISTS`）——覆盖三类已装机旧库：旧 v34（无 rememberScreenPosition）、旧 v35/v36（已有 rememberScreenPosition、无 folders.widgetStackJson；fontShadowJson 列可能带或不带 SQL 默认值）。Room 校验对实体未声明 default 的列不比较 DB 默认值，故 fontShadowJson 不补 `@ColumnInfo(defaultValue)`，避免旧 v36 全新安装库校验失败。
+- `data/LauncherSettingsRepository.kt`：`saveFolder` 读取既有行并保留 `widgetStackJson`（整行 upsert 不清空 1.3.x 未来写入的值）。
+- Schema 导出：`app/schemas/com.galaxyrio.gracelauncher.data.LauncherDatabase/37.json`（version 37，identityHash `214b7988eeaa7f0773b9c433c39e58c7`；folders 7 列 / launcher_settings 55 列，列集合与上游 v37 一致）。
+- 未做：Widget 堆叠功能（`WidgetStackStyle`/LauncherFolder.widgetStack/UI），归 1.3.x 同步。
+
+### E-8（评估后不同步）
+
+- 上游 `LauncherAppTransitions.HomeReturnAnimation`（279 行）经 Quickstep `GestureNavContract` 上报模块图标终点并在宿主 content 上叠 SurfaceView。
+- 模块现状：`hook/AppCloseAnim` 在自定义模式抑制 `CloseShortcutIconUtils.getCloseShortcutIcon` → MIUI `NavStubView.findClosingShortcutIcon` 与 `WindowAnimParamsProvider.getClosingShortcutIcon` 两条关闭路径统一回落 `DeviceConfig.getClosingAppDefaultDisappearRect()`（缩至中部），全应用一致。
+- 不同步理由：MIUI 宿主自身关闭动画无法关闭；HOME Intent 是否携带 `gesture_nav_contract_v1` 无真机实测。若携带，将同时触发模块 SurfaceView 图标回位 + MIUI 自身关闭动画（两种动画叠加），不满足「不会同时存在两种返回动画」。`GestureNavContract.kt` 保留、`LauncherAppTransitions.kt` 维持裁剪版、Route 不接 `homeIntentRequests`。
+- 复评条件：真机抓 HOME Intent extras / logcat `GraceTransitions` 确认无 contract → 启用亦休眠无收益；确认有 contract 且 MIUI 自身关闭动画不执行（或可关闭）→ 重新设计动画归属后再做。
+
+### E-6 / E-7（维持现状）
+
+- E-6 `preferNonAccessibility`：保持开关已删、恒 true（零授权原生锁屏）。
+- E-7 天气：保持小米天气单源（`MiuiWeatherRepository`），不引入上游温度单位 / Gadgetbridge 模式。
+
+### 其余
+
+- E-1/E-2/E-3/E-5 与保留的 G-11②：用户明确待同步 1.3.x 时统一考虑。
+
+
+---
+
+## v2.9.190-font-resolve-retry：重启手机后全局字体回落默认修复（2026-12-23）
+
+> 反馈：全局字体选自定义导入字体（导入/内置混用链），重启手机后桌面变"默认字体"；设置页仍显示自定义字体，重启桌面进程字体恢复正常。
+> 产物：`.build/out/HomeMode4Miui-v2.9.190-font-resolve-retry-206.apk`（versionCode 206）；`assembleRelease` ✅。
+
+### 根因（已实锤）
+
+- 设置持久化链无损（`fontLibraryJson` 在 模型/encodeRow/decodeRow/applyDelta/LauncherSettingsRepository.updateSettings（54/54 列）/GraceSettingsRepository（mutate/seed/toGraceSettings）/GraceHomeSettings.decode 全部映射），设置页仍显示自定义字体 → **故障在宿主进程 `com.miui.home` 的字体解析回落**。
+- 混用链语义：`SelectedTypefaceApi29.build` 逐个 id `runCatching` 收集，缺某个 id 只从链里删掉继续用后面的内置字体（观感=默认字体 Josefin）；仅整链空才回落 `Typeface.DEFAULT`。
+- 宿主读不到模块私有目录 `files/clock_fonts`，导入字体只能靠宿主目录副本或 `FontBridgeProvider` 拉取。**重启手机时序**：宿主先起，首次解析时模块进程/Provider 尚未就绪 → 临时失败。旧代码两层把一次临时失败永久化：
+  1. `FontBridgePull.pull`：`if (!failed.add(id)) return null` 在尝试**之前**登记 → 该 id 在本宿主进程内永不重试；
+  2. `SelectedTypefaceLoader.faces`：不完整/失败结果（缺导入 id 的 Typeface，或 `Typeface.DEFAULT`）照常 `faces.put` → 同进程不再重新解析。
+  - 佐证：用户**重启桌面进程**（新宿主进程）字体即恢复；且把内置 Josefin 勾进 selected 后重启桌面"不变默认"（链里有可用内置兜底，不再落系统默认）。
+- 顺带修复（用户反馈暴露）：`appFontLabel("josefin_sans")` 匹配不到 `AppFont.Default`（其 id=null）→ 字体库管理页把内置 Josefin 显示成「字体不可用 · 已使用默认字体」（用户误当成"启用默认字体"开关）。映射 `FontLibrary.Josefin → AppFont.Default` 文案。
+
+### 修改
+
+- `bridge/FontBridgePull.kt`：`failed` 一次性负缓存拆为：临时失败冷却 `retryAfter`（1.5s，`usableFontDir` 失败/Provider 不可达/Binder/拷贝/rename 等）+ `missing` 永久跳过（仅 Provider `FileNotFoundException` = 模块侧确实无此文件）；成功清除冷却。
+- `data/ClockFontStore.kt`：`resolveFile` 候选取 `isFile && canRead()`（原先仅 `isFile`，可 stat 不可读的模块目录文件会占位却不回退）。
+- `ui/theme/LauncherFonts.kt`：
+  - `SelectedTypefaceApi29.build` 返回 `ResolvedTypeface(typeface, complete)`（`complete = families.size == wanted.size`）；缺 id 打 `SelectedTypeface PARTIAL...`；单文件候选构建失败继续试 mirror 副本、再试显式 pull；最终 CustomFallbackBuilder 异常也捕获并标记 incomplete。
+  - `SelectedTypefaceLoader.awaitLoad`：仅 `complete` 结果 `faces.put` 并清重试计数；incomplete 不缓存 + `scheduleFontResolveRetry`（1s/2s/4s…，最多 6 次，进程级 `fontResolveRetryTick` 递增）。
+  - `SelectedFont` 增 `generation`（= retryTick），`rememberAppFontFamily` 把 retryTick 作为 remember key 与 generation，强制 Compose 视为新请求重新走 loader；
+  - `rememberAppFontFamily` 异常兜底改为带 ambient context 的 `LauncherFont(ambient)` 链（原顶层 `LauncherFontFamily` 的 fontContext=null，走宿主 resolver context 同样解析不到模块 assets）。
+- `ui/settings/FontSettings.kt`：`appFontLabel` 补 `FontLibrary.Josefin → AppFont.Default` 映射（修复「字体不可用 · 已使用默认字体」误显示）。
+- `app/build.gradle`：`versionCode 205→206`、`versionName 2.9.190-font-resolve-retry`。
+
+### 验证
+
+- `./gradlew :app:assembleRelease --offline` 成功（R8）；产物已拷 `.build/out/HomeMode4Miui-v2.9.190-font-resolve-retry-206.apk`。
+- 装机回归建议：重启手机后不打开模块设置页直接看桌面 → 导入字体应正常；日志 `SelectedTypeface PARTIAL` / `src:` / `ok:` 可确认。

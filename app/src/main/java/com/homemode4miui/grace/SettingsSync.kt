@@ -25,6 +25,7 @@ import com.galaxyrio.gracelauncher.data.GraceSettingsRepository
 import com.galaxyrio.gracelauncher.data.LauncherApp
 import com.galaxyrio.gracelauncher.data.LauncherDatabase
 import com.galaxyrio.gracelauncher.data.LauncherFolder
+import com.galaxyrio.gracelauncher.data.LauncherPreferences
 import com.galaxyrio.gracelauncher.data.LauncherSettingsRepository
 import com.galaxyrio.gracelauncher.data.PopupItem
 import com.galaxyrio.gracelauncher.data.icons.IconPackInfo
@@ -48,10 +49,20 @@ internal class SettingsSync(
     private val onIconPacksChanged: () -> Unit,
     /** 已安装图标包查询（AppRepository 能力，由 VM 注入以免两处各建一个 AppRepository）。 */
     private val installedIconPacks: suspend () -> List<IconPackInfo>,
+    /**
+     * G-6：重命名（LauncherPreferences.renames）或文件夹名（Room folders.name）变化 →
+     * 通知 AppsLoader 轻量重装饰（应用 / 文件夹 / 快捷方式即时跟新名，不重查包列表）。
+     * 仅在观察值确实变化时触发，其它设置变更零开销。
+     */
+    private val onDecorationInputsChanged: () -> Unit = {},
 ) {
     private var settingsJob: Job? = null
     private var hiddenAppsJob: Job? = null
     private var foldersJob: Job? = null
+
+    /** G-6：上次观察到的重命名表 / 文件夹名（首读只登记不触发，避免挂载期多余重装饰）。 */
+    private var lastSeenRenames: Map<String, String>? = null
+    private var lastSeenFolderNames: Map<String, String>? = null
 
     /**
      * 上次观察到的图标包顺序。
@@ -66,6 +77,8 @@ internal class SettingsSync(
 
     /** VM init 调用：启动三条 Room 观察流。 */
     fun start() {
+        // G-6：登记挂载时的重命名基线（之后 onMutated 只比较变化，不每次设置变更都重刷）
+        lastSeenRenames = runCatching { LauncherPreferences(application).renames() }.getOrNull()
         // P3：Room 设置接管 —— SP seed 迁移（一次性）+ 行变化流常驻跟随
         settingsJob = scope.launch {
             val initial = settingsRepository.loadInitial()
@@ -133,6 +146,17 @@ internal class SettingsSync(
                     uiState.update {
                         it.copy(folders = folders, folderWidgets = widgets, popups = popups)
                     }
+                    // G-6：文件夹重命名（UPDATE_FOLDER → Room folders.name）即时重装饰 ——
+                    // 带自定义图标的 folderApps 项若沿用旧 label 会盖住新文件夹名；
+                    // 仅文件夹 id→name 变更时触发（成员/弹层变更不重刷）。
+                    val names = folders.associate { it.id to it.name }
+                    val previous = lastSeenFolderNames
+                    lastSeenFolderNames = names
+                    if (previous != null && previous != names) {
+                        ModLog.i("SettingsSync folder names changed → re-decorate")
+                        runCatching { onDecorationInputsChanged() }
+                            .onFailure { ModLog.e("SettingsSync onDecorationInputsChanged failed", it) }
+                    }
                 }
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
@@ -154,6 +178,32 @@ internal class SettingsSync(
     fun onMutated() {
         val refreshed = favoritesStore.currentOrder().orEmpty()
         uiState.update { it.copy(favoriteOrder = refreshed, settingsRevision = it.settingsRevision + 1) }
+        // G-6：RENAME 命令写 launcher_appearance SP（label:*）后即时重装饰桌面/抽屉/搜索。
+        // 只在 renames 实际变化时触发；滑杆/开关等其它设置命令（Room 流已生效）不重刷。
+        val renames = runCatching { LauncherPreferences(application).renames() }.getOrNull()
+        if (renames != null && renames != lastSeenRenames) {
+            lastSeenRenames = renames
+            ModLog.i("SettingsSync renames changed: size=${renames.size} → re-decorate")
+            runCatching { onDecorationInputsChanged() }
+                .onFailure { ModLog.e("SettingsSync onDecorationInputsChanged failed", it) }
+        }
+    }
+
+    /**
+     * G-13：pin 钩子（宿主进程）已把快捷方式写入 saved_shortcuts 与 FavoritesStore
+     * （收藏序尾部追加），并广播通知本进程；这里把收藏序刷进 uiState，让首页收藏区
+     * 即时出现该快捷方式。合并语义与 AppsLoader.refreshApps 相同：homeOrder 为主，
+     * Store 中新增但不在 homeOrder 的 key 追加在尾部。
+     */
+    fun refreshFavoriteOrderAfterPin() {
+        val storeOrder = runCatching { favoritesStore.currentOrder() }.getOrNull().orEmpty()
+        val fromHome = uiState.value.settings.homeLayout.homeOrder
+            ?.filterNot { it.startsWith("grace:") || it.startsWith("widget:") }
+            ?.takeIf { it.isNotEmpty() }
+        val order = (if (fromHome == null) storeOrder
+            else fromHome + storeOrder.filterNot { it in fromHome }).distinct()
+        ModLog.i("refreshFavoriteOrderAfterPin: store=${storeOrder.size} final=${order.size}")
+        uiState.update { it.copy(favoriteOrder = order, settingsRevision = it.settingsRevision + 1) }
     }
 
     /** 原版 LauncherViewModel.toggleFavorite 的 P1 同构：SP 落盘 + StateFlow 即时刷新。 */

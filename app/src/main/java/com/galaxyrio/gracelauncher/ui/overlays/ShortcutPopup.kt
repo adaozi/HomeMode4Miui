@@ -7,7 +7,10 @@
  *
  * 裁剪说明（相对原版）：
  *   - 删 FolderPopup（文件夹体系 P6+）
- *   - 删 notifications / NotificationPopupItem（P6 通知通道）
+ *   - D8-3（2026-12-09）：通知条目链路由 HomeSheets.LauncherOverlays 注入的
+ *     notifications / notificationIcons 参数恢复，NotificationPopupItem 本体在
+ *     NotificationPopupItem.kt（通知不是独立 overlay 分支，而是 Shortcuts 弹层的
+ *     LazyColumn 首段 —— 与上游 LauncherSheets.kt:227 + ShortcutPopup.kt:266 同构）
  *   - 删 Private Space 分支（P6）
  *   - 删弹层 widget 分支（entry.widget / EditPopup 编辑器，依赖 LauncherItemsRepository，
  *     随 C 组设置页落地）
@@ -33,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,6 +68,7 @@ import com.galaxyrio.gracelauncher.data.IconDisplayStyle
 import com.galaxyrio.gracelauncher.data.LauncherApp
 import com.galaxyrio.gracelauncher.data.ShortcutResult
 import com.galaxyrio.gracelauncher.data.ShortcutStatus
+import com.galaxyrio.gracelauncher.data.notifications.AppNotification
 import com.galaxyrio.gracelauncher.ui.GracePopupActions
 import com.galaxyrio.gracelauncher.ui.components.AppIcon
 import com.galaxyrio.gracelauncher.ui.components.LauncherIcon
@@ -105,6 +110,19 @@ fun ShortcutPopup(
     showNames: Boolean = true,
     menuEntries: List<PopupEntry> = emptyList(),
     onDetails: (LauncherApp) -> Unit = {},
+    // ---- D8-3：上游 ShortcutPopup.kt:106/266-281 的 notifications 链路 ----
+    // 全部带默认值，零破坏既有调用点（LauncherSheets.FolderPopup 等）。
+    notifications: List<AppNotification> = emptyList(),
+    notificationIcons: Map<String, ImageBitmap> = emptyMap(),
+    /** G4/G5：显式状态，由 Route 投影；默认 true 仅为设置页预览等无桥场景。 */
+    notificationInteractive: Boolean = true,
+    notificationStatusMessage: String? = null,
+    notificationActionLabel: String? = null,
+    onOpenNotification: (AppNotification) -> Boolean = { false },
+    onDismissNotification: (AppNotification) -> Boolean = { false },
+    onNotificationAction: (AppNotification) -> Unit = {},
+    dismissResistance: Int = 75,
+    dismissThresholdDp: Int = 72,
 ) {
     var retry by remember { mutableIntStateOf(0) }
     val loadShortcuts by rememberUpdatedState(actions.shortcuts)
@@ -120,6 +138,8 @@ fun ShortcutPopup(
     val listAppearance = LocalListAppearance.current
     val labelStyle = listLabelStyle(onWallpaper = false)
     val shortcuts = result.shortcuts.map { it.asApp(app) }
+    // 上游 :112 `gesturesEnabled` 等价（模块无 LocalLauncherInputEnabled，沿用本文件行的启用条件）
+    val notificationGesturesEnabled = reveal.expanded && !reveal.dragging
     SwipeRevealPanel(
         anchor = anchor,
         reveal = reveal,
@@ -161,10 +181,30 @@ fun ShortcutPopup(
                     }
                 }
                 ShortcutStatus.Ready -> {
-                    if (result.shortcuts.isEmpty() && menuEntries.isEmpty()) item {
+                    if (result.shortcuts.isEmpty() && notifications.isEmpty() && menuEntries.isEmpty()) item {
                         Text(stringResource(R.string.no_shortcuts), Modifier.padding(horizontal = 12.dp, vertical = 18.dp), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
+            }
+            // D8-3：上游 ShortcutPopup.kt:266-281 —— 通知在快捷方式之前，key 带 notification: 前缀。
+            // 可编译子集：真实通知 actions / 回复 / progress 尚未桥接（D8-1/D8-2），
+            // action 按钮由 Route 降级映射为「清除通知」命令（可点、有真实桥命令）。
+            items(notifications, key = { "notification:${it.key}" }) { notification ->
+                NotificationPopupItem(
+                    app = app,
+                    notification = notification,
+                    onOpen = { if (onOpenNotification(notification)) onDismiss() },
+                    onDismiss = { onDismissNotification(notification) },
+                    modifier = Modifier.animateItem().padding(horizontal = 6.dp),
+                    gesturesEnabled = notificationGesturesEnabled,
+                    dismissResistance = dismissResistance,
+                    dismissThresholdDp = dismissThresholdDp,
+                    icon = notificationIcons[notification.key],
+                    interactive = notificationInteractive,
+                    statusMessage = notificationStatusMessage,
+                    actionLabel = notificationActionLabel,
+                    onAction = { onNotificationAction(notification) },
+                )
             }
             items(shortcuts, key = { "shortcut:${it.key}" }) { itemApp ->
                     var iconBounds by remember { mutableStateOf(Rect.Zero) }
@@ -272,7 +312,8 @@ internal fun SwipeRevealPanel(
         if (finishedClosing) currentOnDismiss()
     }
     var origin by remember { mutableStateOf(Offset.Zero) }
-    Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.boundsInWindow().topLeft }) {
+    // 上游 :428 imePadding() 逐字：软键盘弹出时整体上移，回复/编辑区不被遮挡。
+    Box(Modifier.fillMaxSize().imePadding().onGloballyPositioned { origin = it.boundsInWindow().topLeft }) {
         Box(Modifier.matchParentSize().clickable(
             interactionSource = remember { MutableInteractionSource() }, indication = null,
             onClick = { reveal.expanded = false },

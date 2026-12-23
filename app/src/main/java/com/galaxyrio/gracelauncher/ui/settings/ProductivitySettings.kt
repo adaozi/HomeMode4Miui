@@ -176,22 +176,42 @@ internal fun ProductivitySettings(
                     4, 5, "settings_open_private_space", leading = { LauncherIcon(LauncherSymbol.Lock) }) { navigate(SettingsPage.PrivateSpace) }
             }
             item { SettingsHeading(stringResource(R.string.settings_advanced)) }
+            // G-7（2026-12-20）：编辑首页 / 编辑应用列表（上游 v1.2.4 ProductivitySettings.kt:125-135；
+            // 上游首页行字面用 settings_home_screen，模块已有 HomeScreen 行同用该文案，故这里用 edit_homepage 免重复）
+            item {
+                SettingsActionItem(stringResource(R.string.edit_homepage), null, 0, 7, "settings_edit_homepage",
+                    leading = { LauncherIcon(LauncherSymbol.Home) }) { navigate(SettingsPage.Homepage) }
+            }
+            item {
+                SettingsActionItem(stringResource(R.string.settings_folder_app_list), null, 1, 7, "settings_app_list",
+                    leading = { LauncherIcon(LauncherSymbol.Apps) }) { navigate(SettingsPage.AppList) }
+            }
+            // 上游 1.3.0（D11）：首页设置页（启用首页 / 锁定滚动 / 关闭拉伸）
+            item {
+                SettingsActionItem(stringResource(R.string.settings_home_screen), null, 2, 7, "settings_open_home_screen",
+                    leading = { LauncherIcon(LauncherSymbol.Home) }) { navigate(SettingsPage.HomeScreen) }
+            }
+            // 上游 1.3.0（D11）：页面设置页（屏幕旋转 + 记住桌面位置）
+            item {
+                SettingsActionItem(stringResource(R.string.settings_screens), null, 3, 7, "settings_open_screens",
+                    leading = { LauncherIcon(LauncherSymbol.Apps) }) { navigate(SettingsPage.Screens) }
+            }
             // 上游同步 v1.1.8 S3：Gestures 行恢复（桌面手势目标编辑，GraceButtonSettingsScreen home 面）
             item {
-                SettingsActionItem(stringResource(R.string.settings_gestures), null, 0, 3, "settings_gestures",
+                SettingsActionItem(stringResource(R.string.settings_gestures), null, 4, 7, "settings_gestures",
                     leading = { LauncherIcon(LauncherSymbol.Gesture) }) { navigate(SettingsPage.Gestures) }
             }
             item {
                 SettingsToggleItem(
                     stringResource(R.string.settings_allow_haptics), stringResource(R.string.settings_allow_haptics_summary),
-                    settings.allowHapticFeedback, 1, 3, "allow_haptics",
+                    settings.allowHapticFeedback, 5, 7, "allow_haptics",
                     leading = { LauncherIcon(LauncherSymbol.Vibration) },
                 ) { value -> actions.updateSettings { current -> current.copy(allowHapticFeedback = value) } }
             }
             // 上游同步 1.2.0（S6c）：主页区块顺序（时钟/小组件/媒体）
             item {
                 SettingsActionItem(stringResource(R.string.settings_home_order), stringResource(R.string.settings_home_order_summary),
-                    2, 3, "settings_home_order", leading = { LauncherIcon(LauncherSymbol.Resize) }) {
+                    6, 7, "settings_home_order", leading = { LauncherIcon(LauncherSymbol.Resize) }) {
                     navigate(SettingsPage.HomeOrder)
                 }
             }
@@ -242,7 +262,7 @@ internal fun HiddenAppsSettings(uiState: LauncherUiState, actions: LauncherActio
 }
 
 @Composable
-internal fun FavoriteFoldersScreen(uiState: LauncherUiState, actions: LauncherActions, onBack: () -> Unit) {
+internal fun FavoriteFoldersScreen(uiState: LauncherUiState, actions: LauncherActions, appStacks: Boolean = false, onBack: () -> Unit) {
     // Only keep pending changes here. Folder placement remains the source of truth,
     // including folders created/edited through the normal settings page below.
     var selection by rememberSaveable { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
@@ -275,6 +295,7 @@ internal fun FavoriteFoldersScreen(uiState: LauncherUiState, actions: LauncherAc
             uiState.isLoadingSettings, uiState.settingsLoadFailed, uiState.settingsSaveFailed,
         )) {
             FolderSettings(uiState, actions, confirm, selectedIds = selectedIds, enabled = !saving,
+                appStacks = appStacks,
                 onToggle = { id -> selection = selection + (id to (id !in selectedIds)) },
                 onEdit = { editingId = it })
         }
@@ -289,10 +310,16 @@ internal fun FolderSettings(
     // 上游同步 1.2.0（S4c）：同一页复用为「应用堆」管理（只列 isAppStack 项），
     // 新建时直接带上 isAppStack，省掉"先建文件夹再开开关"两步。
     appStacks: Boolean = false,
+    /** 上游 v1.2.4（P12）：分组选择器勾选成员时不得改写收藏位置（AppGroupPickerScreen 用）。 */
+    selectionChangesFavorites: Boolean = true,
     newPlacement: FolderPlacement = FolderPlacement.Favorites,
+    /** 上游 v1.2.4（P12）：排除自身与祖先文件夹（AppGroupPickerScreen 防自包含）。 */
+    excludedIds: Set<String> = emptySet(),
     onEdit: (String) -> Unit,
 ) {
-    val folders = remember(uiState.folders, appStacks) { uiState.folders.filter { it.isAppStack == appStacks } }
+    val folders = remember(uiState.folders, appStacks, excludedIds) {
+        uiState.folders.filter { it.isAppStack == appStacks && it.id !in excludedIds }
+    }
     var creating by rememberSaveable { mutableStateOf(false) }
     var openingId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(openingId, folders, uiState.settingsSaveFailed) {
@@ -323,7 +350,7 @@ internal fun FolderSettings(
                     val count = uiState.popups[folder.key]?.size ?: folder.appKeys.size
                     val checked = selectedIds?.contains(folder.id)
                     // An action selects a target, not whether the folder belongs in favorites.
-                    val placement = if (checked == null || singleChoice) folder.placement else folder.placement.withFavorites(checked)
+                    val placement = if (checked == null || singleChoice || !selectionChangesFavorites) folder.placement else folder.placement.withFavorites(checked)
                     SettingsActionItem(
                         folder.name,
                         pluralStringResource(R.plurals.settings_folder_summary, count, count, placement.label()),
@@ -348,7 +375,7 @@ internal fun FolderSettings(
                                     else Checkbox(checked, onCheckedChange = null,
                                         enabled = enabled && LocalSettingsStorageState.current.canEdit)
                                 }
-                                AppIcon(uiState.folderItem(folder), size = 32.dp)
+                                if (appStacks) LauncherIcon(LauncherSymbol.Steppers) else AppIcon(uiState.folderItem(folder), size = 32.dp)
                             }
                         },
                     ) { if (selectedIds == null) onEdit(folder.id) else onToggle(folder.id) }
@@ -359,7 +386,7 @@ internal fun FolderSettings(
     if (creating) TextEntryDialog(stringResource(if (appStacks) R.string.app_stack_create else R.string.settings_folder_create),
         "", { creating = false }, { name ->
         val id = UUID.randomUUID().toString()
-        actions.saveFolder(LauncherFolder(id, name, emptyList(), newPlacement, isAppStack = appStacks))
+        actions.saveFolder(LauncherFolder(id, name, emptyList(), newPlacement, autoHideApps = appStacks, isAppStack = appStacks))
         creating = false
         openingId = id
     })
@@ -396,23 +423,24 @@ internal fun FolderEditorSettings(folderId: String?, uiState: LauncherUiState, a
             SettingsToggleItem(stringResource(R.string.folder_app_stack), stringResource(R.string.folder_app_stack_summary),
                 folder.isAppStack, 3, 4, "folder_app_stack") { actions.setFolderAppStack(folder.id, it) }
             TextButton(onClick = { confirmDelete = true }, enabled = LocalSettingsStorageState.current.canEdit, modifier = Modifier.testTag("folder_delete")) {
-                Text(stringResource(R.string.settings_folder_delete), color = MaterialTheme.colorScheme.error)
+                Text(stringResource(if (folder.isAppStack) R.string.app_stack_delete else R.string.settings_folder_delete), color = MaterialTheme.colorScheme.error)
             }
         }
     })
-    if (rename) TextEntryDialog(stringResource(R.string.rename_folder), folder.name, { rename = false }, {
+    if (rename) TextEntryDialog(stringResource(if (folder.isAppStack) R.string.app_stack_rename else R.string.rename_folder), folder.name, { rename = false }, {
         actions.rename(app, it); rename = false
     })
-    if (placement) FolderPlacementDialog(folder.placement, folder.appListAtBottom, { placement = false }) { selected, atBottom ->
+    if (placement) FolderPlacementDialog(folder.placement, folder.appListAtBottom, { placement = false },
+        titleRes = if (folder.isAppStack) R.string.app_stack_placement else R.string.settings_folder_placement) { selected, atBottom ->
         actions.updateFolder(folder.id, null, selected, atBottom); placement = false
     }
-    if (confirmDelete) DeleteFolderDialog(folder.name, { confirmDelete = false }) {
+    if (confirmDelete) DeleteFolderDialog(folder.name, { confirmDelete = false }, appStack = folder.isAppStack) {
         actions.deleteFolder(folder.id); onBack()
     }
 }
 
 @Composable
-private fun FolderPlacement.label(): String = stringResource(
+internal fun FolderPlacement.label(): String = stringResource(
     when (this) {
         FolderPlacement.Favorites -> R.string.settings_folder_favorites
         FolderPlacement.AppList -> R.string.settings_folder_app_list

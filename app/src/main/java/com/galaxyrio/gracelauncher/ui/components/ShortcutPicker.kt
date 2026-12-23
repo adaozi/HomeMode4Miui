@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.homemode4miui.R
+import com.galaxyrio.gracelauncher.ui.settings.LocalSettingsBottomInset
 import com.galaxyrio.gracelauncher.data.LauncherApp
 import com.galaxyrio.gracelauncher.data.ShortcutStatus
 import com.galaxyrio.gracelauncher.ui.LauncherActions
@@ -64,7 +65,8 @@ internal fun ShortcutPickerScreen(uiState: LauncherUiState, actions: LauncherAct
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
             LauncherSearchBar(query, stringResource(R.string.shortcuts_search), "shortcut_query",
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp), enabled = !busy)
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp,
+                top = 8.dp, bottom = 8.dp + LocalSettingsBottomInset.current)) {
                 when {
                     !uiState.hasShortcutAccess -> item {
                         // 模块 hook 宿主桌面（本身即默认启动器），快捷方式访问随宿主快照；

@@ -96,6 +96,11 @@ class GraceSettingsRepository(context: Context) {
                     digitalWellbeingJson = next.digitalWellbeing.encode(),
                     mediaPlayer = next.mediaPlayer,
                     mediaAlwaysVisible = next.mediaAlwaysVisible,
+                    // 上游 1.2.4：媒体组件播放中保持显示 + 下滑关闭手感 + 样式（宿主 mutate 同步承载）
+                    mediaKeepWhilePlaying = next.mediaKeepWhilePlaying,
+                    dismissResistance = next.dismissResistance.coerceIn(0, 90),
+                    dismissThresholdDp = next.dismissThresholdDp.coerceIn(24, 160),
+                    mediaStyleJson = next.mediaStyle.encode(),
                     weatherEnabled = next.weatherEnabled,
                     weatherForecastDays = next.weatherForecastDays,
                     iconPackPackagesJson = GraceHomeSettings.encodeStringList(next.iconPackPackages),
@@ -114,6 +119,7 @@ class GraceSettingsRepository(context: Context) {
                     graceButtonJson = next.graceButton.encode(),
                     fontLibraryJson = next.fontLibrary.encode(),
                     fontColorsJson = next.fontColors.encode(),
+                    fontShadowJson = next.fontShadow.encode(),
                     workProfileJson = next.workProfile.encode(),
                     // hotfix（appFont/iconSize 桌面接线）：宿主 mutate 同步承载两列
                     appFontId = next.appFontId,
@@ -123,6 +129,17 @@ class GraceSettingsRepository(context: Context) {
                     themeColor = next.themeColor,
                     darkMode = next.darkMode.name,
                     amoledMode = next.amoledMode,
+                    // 上游 1.3.0：记住桌面位置（宿主 mutate 同步承载）
+                    rememberScreenPosition = next.rememberScreenPosition,
+                    // ---- 遗留 5 落点补齐（契约 §2 第 ④ 落点：mutate 同步承载）----
+                    // 此前 entity 列与桥 wire 键已通，但宿主 mutate 未写回这 6 列 →
+                    // 设置页改完经桥落到模块库，宿主库行不更新，桌面恒读默认值。
+                    allowScreenRotation = next.allowScreenRotation,
+                    weatherLocationId = next.weatherLocationId,
+                    weatherConnectionJson = next.weatherConnection.encode(),
+                    agendaAppearanceJson = next.agendaAppearance.encode(),
+                    applyFontToSettings = next.applyFontToSettings,
+                    preferNonAccessibility = next.preferNonAccessibility,
                 ))
                 next
             }
@@ -154,6 +171,10 @@ class GraceSettingsRepository(context: Context) {
         calendarAboveClock = settings.calendarAboveClock,
         mediaPlayer = settings.mediaPlayer,
         mediaAlwaysVisible = settings.mediaAlwaysVisible,
+        mediaKeepWhilePlaying = settings.mediaKeepWhilePlaying,
+        dismissResistance = settings.dismissResistance.coerceIn(0, 90),
+        dismissThresholdDp = settings.dismissThresholdDp.coerceIn(24, 160),
+        mediaStyleJson = settings.mediaStyle.encode(),
         weatherEnabled = settings.weatherEnabled,
         weatherForecastDays = settings.weatherForecastDays,
         iconPackPackagesJson = GraceHomeSettings.encodeStringList(settings.iconPackPackages),
@@ -172,6 +193,7 @@ class GraceSettingsRepository(context: Context) {
         graceButtonJson = settings.graceButton.encode(),
         fontLibraryJson = settings.fontLibrary.encode(),
         fontColorsJson = settings.fontColors.encode(),
+        fontShadowJson = settings.fontShadow.encode(),
         workProfileJson = settings.workProfile.encode(),
         // hotfix（appFont/iconSize 桌面接线）：种子行同步两列
         appFontId = settings.appFontId,
@@ -182,6 +204,14 @@ class GraceSettingsRepository(context: Context) {
         paletteStyle = settings.paletteStyle.name,
         darkMode = settings.darkMode.name,
         amoledMode = settings.amoledMode,
+        rememberScreenPosition = settings.rememberScreenPosition,
+        // ---- 遗留 5 落点补齐（契约 §2 第 ④ 落点：seed 行）----
+        allowScreenRotation = settings.allowScreenRotation,
+        weatherLocationId = settings.weatherLocationId,
+        weatherConnectionJson = settings.weatherConnection.encode(),
+        agendaAppearanceJson = settings.agendaAppearance.encode(),
+        applyFontToSettings = settings.applyFontToSettings,
+        preferNonAccessibility = settings.preferNonAccessibility,
     )
 
     private fun LauncherSettingsEntity.toGraceSettings() = GraceHomeSettings.decode(
@@ -198,6 +228,10 @@ class GraceSettingsRepository(context: Context) {
         digitalWellbeingJson = digitalWellbeingJson,
         mediaPlayer = mediaPlayer,
         mediaAlwaysVisible = mediaAlwaysVisible,
+        mediaKeepWhilePlaying = mediaKeepWhilePlaying,
+        dismissResistance = dismissResistance,
+        dismissThresholdDp = dismissThresholdDp,
+        mediaStyleJson = mediaStyleJson,
         mediaAppKey = mediaAppKey,
         clockAppKey = clockAppKey,
         allowHapticFeedback = allowHapticFeedback,
@@ -218,6 +252,7 @@ class GraceSettingsRepository(context: Context) {
         graceButtonJson = graceButtonJson,
         fontLibraryJson = fontLibraryJson,
         fontColorsJson = fontColorsJson,
+        fontShadowJson = fontShadowJson,
         workProfileJson = workProfileJson,
         // hotfix（appFont/iconSize 桌面接线）：读出两列
         appFontId = appFontId,
@@ -228,5 +263,13 @@ class GraceSettingsRepository(context: Context) {
         paletteStyleName = paletteStyle,
         darkModeName = darkMode,
         amoledMode = amoledMode,
+        rememberScreenPosition = rememberScreenPosition,
+        // ---- 遗留 5 落点补齐（契约 §2 第 ④ 落点：entity → 桌面模型读出）----
+        allowScreenRotation = allowScreenRotation,
+        weatherLocationId = weatherLocationId,
+        weatherConnectionJson = weatherConnectionJson,
+        agendaAppearanceJson = agendaAppearanceJson,
+        applyFontToSettings = applyFontToSettings,
+        preferNonAccessibility = preferNonAccessibility,
     )
 }

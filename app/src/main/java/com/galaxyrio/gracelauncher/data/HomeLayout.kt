@@ -22,12 +22,19 @@ data class HomeLayout(
     /** Offset from the old home origin, captured once to preserve its existing visual position. */
     val baselineOffsetDp: Float? = null,
     val editingLocked: Boolean = false,
+    /** 上游 1.3.0：首页总开关（关闭后首页内容整体隐藏，clock/calendar/weather 各自偏好保持不变）。 */
+    val enabled: Boolean = true,
+    /** 上游 1.3.0：锁定首页滚动。 */
+    val disableScrolling: Boolean = false,
+    /** 上游 1.3.0：关闭首页拉伸（overscroll）效果。 */
+    val disableStretch: Boolean = false,
 ) {
     val hasWidget: Boolean get() = widgetId >= 0
 
     fun withoutWidget() = HomeLayout(topOffsetDp = topOffsetDp, homeOrder = homeOrder,
         baselineEnabled = baselineEnabled, clockCalendarEnabled = clockCalendarEnabled,
-        baselineOffsetDp = baselineOffsetDp, editingLocked = editingLocked)
+        baselineOffsetDp = baselineOffsetDp, editingLocked = editingLocked,
+        enabled = enabled, disableScrolling = disableScrolling, disableStretch = disableStretch)
 
     fun encode(): String = JSONObject().apply {
         put("topOffsetDp", topOffsetDp.takeIf { it.isFinite() }?.coerceIn(-1200f, 1200f) ?: 0f)
@@ -43,6 +50,9 @@ data class HomeLayout(
         put("baselineEnabled", baselineEnabled)
         put("clockCalendarEnabled", clockCalendarEnabled)
         put("editingLocked", editingLocked)
+        put("enabled", enabled)
+        put("disableScrolling", disableScrolling)
+        put("disableStretch", disableStretch)
         baselineOffsetDp?.takeIf { it.isFinite() }?.let { put("baselineOffsetDp", it.coerceIn(0f, 1600f)) }
     }.toString()
 
@@ -65,6 +75,11 @@ data class HomeLayout(
                 baselineEnabled = data.optBoolean("baselineEnabled", true),
                 clockCalendarEnabled = data.optBoolean("clockCalendarEnabled", true),
                 editingLocked = data.optBoolean("editingLocked", false),
+                // 上游 1.3.0：三项独立、默认开启/关闭的开关；旧库无该键时走默认值，
+                // 不把历史 listStretch 的"意外锁滚动"带进新模型。
+                enabled = data.optBoolean("enabled", true),
+                disableScrolling = data.optBoolean("disableScrolling", false),
+                disableStretch = data.optBoolean("disableStretch", false),
                 baselineOffsetDp = data.optDouble("baselineOffsetDp", Double.NaN).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1600f),
             )
         }.getOrDefault(HomeLayout())

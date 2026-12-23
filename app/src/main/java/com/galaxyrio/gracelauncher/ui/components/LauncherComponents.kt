@@ -63,8 +63,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,12 +110,23 @@ private val iconNullBudget = java.util.concurrent.atomic.AtomicInteger(3)
 private fun fallbackIconColor(key: String): Color =
     FallbackIconColors[(key.hashCode() and Int.MAX_VALUE) % FallbackIconColors.size]
 
+// 上游 v1.3.1 新增：把「是否显示身份角标」的判定收敛成单一权威扩展属性，
+// 供 IconBadge / AppIcon / 其它批次（弹层、搜索）共用，避免多处各写一遍。
+internal val LauncherApp.showsProfileBadge: Boolean
+    get() = (isPrivateSpace && showPrivateIndicator) || (isWorkProfile && showWorkIndicator) || isCloneProfile
+
 @Composable
 internal fun IconBadge(app: LauncherApp, badgeSize: Dp, modifier: Modifier = Modifier) {
-    Box(modifier.size(badgeSize).testTag("${if (app.isWorkProfile) "work" else "private"}_indicator:${app.key}")
+    // 上游 v1.3.1：角标从「工作/私密」二选一扩为「工作 / 私密 / 分身」三态。
+    val (profile, symbol) = when {
+        app.isWorkProfile -> "work" to LauncherSymbol.Work
+        app.isPrivateSpace -> "private" to LauncherSymbol.Encrypted
+        else -> "clone" to LauncherSymbol.SplitscreenLandscape
+    }
+    Box(modifier.size(badgeSize).testTag("${profile}_indicator:${app.key}")
         .background(MaterialTheme.colorScheme.surface, CircleShape)
         .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), CircleShape), contentAlignment = Alignment.Center) {
-        LauncherIcon(if (app.isWorkProfile) LauncherSymbol.Work else LauncherSymbol.Encrypted,
+        LauncherIcon(symbol,
             Modifier.size(badgeSize * 0.68f), MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -132,7 +146,7 @@ fun AppIcon(app: LauncherApp, modifier: Modifier = Modifier, size: Dp = 38.dp, a
     val displaySize = size * if (applyDisplaySize) appearance.iconSize / 100f else 1f
     val style = display.style
     val iconModifier = if (app.folderId == null) modifier.launcherAnimationTarget(listOf(app.componentName)) else modifier
-    val showBadge = (app.isPrivateSpace && app.showPrivateIndicator) || (app.isWorkProfile && app.showWorkIndicator)
+    val showBadge = app.showsProfileBadge
     Box(iconModifier.size(displaySize)) {
         when {
             style == IconDisplayStyle.Hidden -> Unit
@@ -147,7 +161,9 @@ fun AppIcon(app: LauncherApp, modifier: Modifier = Modifier, size: Dp = 38.dp, a
                     }
                 }
                 // Decorative only; rows keep their own label semantics.
-                val dotColor = Color(display.color.resolve(MaterialTheme.colorScheme.primary.toArgb(), app.originalIconColor))
+                // 上游 v1.3.1：传入 colorScheme，让语义色（primary/secondary/...）可被 IconColor 解析。
+                val dotColor = Color(display.color.resolve(MaterialTheme.colorScheme.primary.toArgb(), app.originalIconColor,
+                    colorScheme = MaterialTheme.colorScheme))
                 Box(Modifier.align(Alignment.Center).size(dotSize)) {
                     Box(Modifier.fillMaxSize().background(dotColor, dotShape))
                     if (showBadge) IconBadge(app, (dotSize * 0.55f).coerceAtLeast(9.dp), Modifier.align(Alignment.BottomEnd))
@@ -221,6 +237,8 @@ fun LauncherAppRow(
     highlighted: Boolean = false,
     notification: AppNotification? = null,
     showLabel: Boolean = true,
+    // G-10（上游 1.3.1 UsageLabel）：收藏行使用时长文本（null = 不显示，渲染与旧版逐字一致）
+    usageText: String? = null,
 ) {
     val display = app.effectiveDisplay(LocalLauncherAppearance.current)
     LauncherRow(
@@ -240,6 +258,7 @@ fun LauncherAppRow(
         highlighted = highlighted,
         notification = notification.takeIf { app.shortcut == null && app.user == null },
         showLabel = showLabel,
+        usageText = usageText,
         animationComponents = listOf(app.componentName),
         hiddenIcon = display.style == IconDisplayStyle.Hidden,
     ) { iconModifier -> AppIcon(app, modifier = iconModifier, size = 40.dp, display = display) }
@@ -305,6 +324,7 @@ private fun LauncherRow(
     onSwipeLeft: ((Rect) -> Unit)? = null,
     notification: AppNotification? = null,
     showLabel: Boolean = true,
+    usageText: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     animationComponents: List<android.content.ComponentName> = emptyList(),
     animationFolder: Boolean = false,
@@ -437,20 +457,50 @@ private fun LauncherRow(
                     .then(if (animationComponents.isNotEmpty())
                         Modifier.launcherAnimationTarget(animationComponents, animationFolder) else Modifier)
                 else Modifier)) {
-                if (labelVisible) Text(
-                    text = label + (notification?.let { " · ${notificationAge(it.postedAt)}" } ?: ""),
-                    modifier = Modifier.testTag("$rowKey:label"),
-                    style = labelStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (labelVisible) {
+                    if (usageText == null) {
+                        // 无使用时长：保持原有渲染逐字不变。
+                        Text(
+                            text = label + (notification?.let { " · ${notificationAge(it.postedAt)}" } ?: ""),
+                            modifier = Modifier.testTag("$rowKey:label"),
+                            style = labelStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        // G-10（上游 1.3.1 AppNotificationRowContent 同构）：名称后接 " · usage"
+                        // 元信息：notificationText 字号 -3sp、65% 透明；通知年龄紧随其后。
+                        val secondaryStyle = listLabelStyle(text = list.notificationText)
+                        val notificationTimeText = notification?.let { " · ${notificationAge(it.postedAt)}" }.orEmpty()
+                        val labelText = buildAnnotatedString {
+                            append(label)
+                            val metadata = SpanStyle(color = secondaryStyle.color, fontFamily = secondaryStyle.fontFamily,
+                                fontSize = (list.notificationText.size - 3).sp)
+                            withStyle(metadata) {
+                                withStyle(SpanStyle(color = secondaryStyle.color.copy(alpha = secondaryStyle.color.alpha * 0.65f))) {
+                                    append(" · $usageText")
+                                }
+                                append(notificationTimeText)
+                            }
+                        }
+                        Box(Modifier.testTag("favorite_usage")) {
+                            Text(labelText, modifier = Modifier.testTag("$rowKey:label"), style = labelStyle,
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
                 if (notification != null) {
                     if (labelVisible) Spacer(Modifier.height(2.dp))
-                    listOf(notification.title, notification.text.replace('\n', ' ')).filter { it.isNotBlank() }.forEach { line ->
-                        Text(line, color = labelStyle.color.copy(alpha = 0.88f),
-                            style = labelStyle.copy(fontSize = (list.fontSize - 2).sp),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    // 上游 v1.3.1：singleLineNotificationPreviews 控制通知正文行数（标题恒 1 行）。
+                    // 模块行内标题/正文已逐行拆开：默认正文可折 2 行，开关打开后压成 1 行 + 省略号。
+                    val notificationBodyLines = if (popupSettings.singleLineNotificationPreviews) 1 else 2
+                    listOf(notification.title, notification.text.replace('\n', ' ')).filter { it.isNotBlank() }
+                        .forEachIndexed { index, line ->
+                            Text(line, color = labelStyle.color.copy(alpha = 0.88f),
+                                style = labelStyle.copy(fontSize = (list.fontSize - 2).sp),
+                                maxLines = if (index == 0) 1 else notificationBodyLines,
+                                overflow = TextOverflow.Ellipsis)
+                        }
                 }
             }
             trailing?.invoke()

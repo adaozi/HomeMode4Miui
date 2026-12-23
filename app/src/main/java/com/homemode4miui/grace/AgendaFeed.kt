@@ -19,12 +19,15 @@ import android.app.Application
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.galaxyrio.gracelauncher.data.CalendarRefreshMode
 import com.galaxyrio.gracelauncher.data.CalendarRepository
 import com.homemode4miui.util.ModLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -39,6 +42,8 @@ internal class AgendaFeed(
     /** CalendarProvider 变更监听（首次真正读数据时注册；dispose 注销）。 */
     private var calendarObserver: android.database.ContentObserver? = null
     private var agendaRefreshJob: Job? = null
+    /** refreshMode.intervalMillis 驱动的周期刷新 Job（Manual / OnHomeEntry 不启动）。 */
+    private var refreshPolicyJob: Job? = null
 
     private companion object {
         /** 日历写库防抖：批量导入/删除会连发多次 notifyChange。 */
@@ -73,6 +78,46 @@ internal class AgendaFeed(
                     ModLog.e("AgendaFeed load failed", error)
                     uiState.update { it.copy(events = emptyList(), scheduleStatus = GraceScheduleStatus.Error) }
                 }
+        }
+    }
+
+    /**
+     * 回前台自动补读（上游 OnHomeEntry 语义）：Manual 模式不自动刷新 ——
+     * 该模式只响应设置页「立即刷新」（SettingsViewModel notifyChange → 本类 ContentObserver）。
+     */
+    fun refreshOnHomeEntry() {
+        if (uiState.value.settings.calendar.refreshMode == CalendarRefreshMode.Manual) return
+        refresh()
+    }
+
+    /**
+     * 上游 updateCalendarRefreshPolicy 适配：refreshMode.intervalMillis 驱动周期刷新。
+     * 用快照 refreshedAtNanos 算剩余时间，避免前台恢复/模式切换重复读；
+     * Manual / OnHomeEntry 的 intervalMillis 为 null → 不启动定时器。
+     * MIUI 冻结协程只会延后执行；provider 失败由 refresh() 内部降级为 Error（G5）。
+     */
+    fun updateRefreshPolicy() {
+        refreshPolicyJob?.cancel()
+        refreshPolicyJob = null
+        val preferences = uiState.value.settings.calendar
+        val interval = preferences.refreshMode.intervalMillis ?: return
+        if (!uiState.value.settings.calendarAgenda) return
+        val query = preferences.query
+        refreshPolicyJob = scope.launch {
+            while (isActive) {
+                val snapshot = calendarRepository.snapshots.value?.takeIf { it.query == query }
+                val remaining = snapshot?.let {
+                    interval - (SystemClock.elapsedRealtimeNanos() - it.refreshedAtNanos) / 1_000_000L
+                } ?: 0L
+                if (remaining > 0L) {
+                    delay(remaining)
+                    continue
+                }
+                runCatching { refresh() }.onFailure { error ->
+                    ModLog.e("AgendaFeed periodic refresh failed", error)
+                }
+                delay(interval)
+            }
         }
     }
 
@@ -127,6 +172,8 @@ internal class AgendaFeed(
 
     /** VM shutdown 调用（手动构造的 ViewModel 不走 onCleared，dispose 即终态）。 */
     fun dispose() {
+        refreshPolicyJob?.cancel()
+        refreshPolicyJob = null
         agendaRefreshJob?.cancel()
         agendaRefreshJob = null
         calendarObserver?.let { o ->

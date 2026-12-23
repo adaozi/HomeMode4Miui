@@ -30,6 +30,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.galaxyrio.gracelauncher.data.ThemeMode
+import com.galaxyrio.gracelauncher.ui.HomeScrollPosition
+import com.galaxyrio.gracelauncher.ui.HomeScrollPositionStore
+import com.galaxyrio.gracelauncher.ui.LocalHomeScrollPositionStore
+import com.galaxyrio.gracelauncher.ui.LocalRememberScreenPosition
 import com.galaxyrio.gracelauncher.ui.theme.GraceLauncherTheme
 import com.galaxyrio.gracelauncher.ui.theme.LocalLauncherAppearance
 import com.galaxyrio.gracelauncher.ui.theme.rememberLauncherAppearance
@@ -37,6 +41,9 @@ import com.homemode4miui.util.ModLog
 
 /** 模块 APK 的包名（= 本模块 applicationId）。宿主进程经 createPackageContext 读其资源。 */
 private const val MODULE_PACKAGE = "com.homemode4miui"
+/** 桌面滚动锚点（rememberScreenPosition）——与熔断键同存宿主 launcher_sharedpreference。 */
+private const val HOME_SCROLL_INDEX_KEY = "custom_grace_home_scroll_index"
+private const val HOME_SCROLL_OFFSET_KEY = "custom_grace_home_scroll_offset"
 
 /**
  * 模块侧内容根：底座 GraceHomeView.setContent 的唯一入口。
@@ -102,6 +109,8 @@ fun GraceHomeRoot(
             fontLibrary = settings.fontLibrary,
             // 上游 1.2.2：逐元素字体颜色（主题层 provide LocalFontColors / LocalWallpaperFontColor）
             fontColors = settings.fontColors,
+            // 上游 1.3.0：全局文字阴影（主题层 provide LocalFontShadow）
+            fontShadow = settings.fontShadow,
             // hotfix（appFont 桌面接线补漏）：主题层字体解析必须用模块 Context ——
             // 此处的 LocalContext 是 ModuleResourceBridge 包装的宿主 Context（宿主
             // assets 无模块字体资产，宿主 filesDir 无导入字体），不传则字体恒回落。
@@ -123,6 +132,29 @@ fun GraceHomeRoot(
                 LocalContext provides moduleContext,
                 LocalHostContext provides hostContext,
                 LocalLauncherAppearance provides appearance,
+                LocalRememberScreenPosition provides settings.rememberScreenPosition,
+                // 上游 ScreenPositionEffect 的宿主 SP 落点：读失败返回 null（内存态保持），
+                // 写失败只记日志 —— 宿主进程零崩溃（契约 M7）。
+                LocalHomeScrollPositionStore provides remember(hostContext) {
+                    val sp = runCatching {
+                        hostContext.getSharedPreferences(com.homemode4miui.ModePrefs.HOST_SP_FILE,
+                            android.content.Context.MODE_PRIVATE)
+                    }.getOrNull()
+                    object : HomeScrollPositionStore {
+                        override fun read(): HomeScrollPosition? = runCatching {
+                            sp?.takeIf { it.contains(HOME_SCROLL_INDEX_KEY) }?.let {
+                                HomeScrollPosition(it.getInt(HOME_SCROLL_INDEX_KEY, 0),
+                                    it.getInt(HOME_SCROLL_OFFSET_KEY, 0))
+                            }
+                        }.getOrNull()
+                        override fun write(position: HomeScrollPosition) {
+                            runCatching {
+                                sp?.edit()?.putInt(HOME_SCROLL_INDEX_KEY, position.index)
+                                    ?.putInt(HOME_SCROLL_OFFSET_KEY, position.offset)?.apply()
+                            }.onFailure { ModLog.e("GraceHomeRoot save scroll position failed", it) }
+                        }
+                    }
+                },
             ) {
                 // 心跳：等首帧真正绘制完成再上报（见函数注释）
                 LaunchedEffect(Unit) {

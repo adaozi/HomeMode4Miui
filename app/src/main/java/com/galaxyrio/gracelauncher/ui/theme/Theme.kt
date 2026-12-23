@@ -76,6 +76,8 @@ fun GraceLauncherTheme(
     paletteStyle: PaletteStyle = PaletteStyle.TonalSpot,
     /** 上游 1.2.2：逐元素字体颜色（集中管理，主题层 provide，组件按 id 解析）。 */
     fontColors: com.galaxyrio.gracelauncher.data.FontColors = com.galaxyrio.gracelauncher.data.FontColors(),
+    /** 上游 1.3.0：全局文字阴影（主题层 provide LocalFontShadow；消费点切换见后续批次）。 */
+    fontShadow: com.galaxyrio.gracelauncher.data.FontShadow = com.galaxyrio.gracelauncher.data.FontShadow(),
     content: @Composable () -> Unit,
 ) {
     // 模块侧根因修复（壁纸跟随）：dynamicColor 分支原版只读一次 system_accent1_500，
@@ -115,6 +117,7 @@ fun GraceLauncherTheme(
         LocalFontLibrary provides fontLibrary,
         LocalFontAssetContext provides (fontContext ?: androidx.compose.ui.platform.LocalContext.current),
         LocalFontColors provides fontColors,
+        LocalFontShadow provides fontShadow,
         LocalWallpaperFontColor provides wallpaperScheme.onSurface,
         LocalLauncherTypography provides typography,
         // Elevation tint must not turn the black sheets back into tinted gray.

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  G-8（上游 v1.2.4 搜索补齐：联系人 / 网络搜索 / 英文别名）新增文案。
+  契约 M4：新增 UI 文案一律独立 grace_search_ 前缀 + 独立文件，不复用上游旧名，
+  避免与宿主 com.miui.home 资源 id 撞号；与并行任务改动的 strings.xml 解耦。
+-->
+<resources>
+    <!-- 搜索页（宿主进程，模块资源 Context 经 LocalContext 解析） -->
+    <string name="grace_search_open_settings">Search settings</string>
+    <string name="grace_search_internet_result">Search the web</string>
+    <string name="grace_search_unavailable">Couldn’t open this item</string>
+    <string name="grace_search_unnamed_contact">Unnamed contact</string>
+
+    <!-- 搜索设置页 · 联系人权限引导（模块 App 进程；READ_CONTACTS 属宿主 com.miui.home） -->
+    <string name="grace_search_contacts_permission_title">Contacts access for system launcher</string>
+    <string name="grace_search_contacts_permission_missing">Contacts access is not granted to the system launcher. Tap to open its app settings and allow Contacts.</string>
+    <string name="grace_search_contacts_permission_unsupported">The system launcher does not declare Contacts access, so contact search is unavailable on this device.</string>
+    <string name="grace_search_contacts_permission_unknown">Contacts access for the system launcher could not be verified. Tap to review its app settings.</string>
+    <string name="grace_search_contacts_permission_unavailable_toast">Couldn’t open system launcher settings</string>
+</resources>

@@ -12,8 +12,9 @@ internal fun weatherAgendaDays(
     today: LocalDate,
     forecastDayCount: Int,
     zone: ZoneId = ZoneId.systemDefault(),
+    deprioritizeAllDay: Boolean = true,
 ): Map<LocalDate, List<ScheduleEvent>> {
-    val days = agendaDays(events, today, zone).toSortedMap()
+    val days = agendaDays(events, today, zone, deprioritizeAllDay = deprioritizeAllDay).toSortedMap()
     val weatherEnd = today.plusDays(forecastDayCount.coerceIn(1, 14).toLong())
     forecastDates.filter { it >= today && it < weatherEnd }.forEach { date ->
         days.putIfAbsent(date, emptyList())

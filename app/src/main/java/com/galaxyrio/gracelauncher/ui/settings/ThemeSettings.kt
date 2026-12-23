@@ -60,7 +60,9 @@ import kotlin.math.roundToInt
 internal fun ThemeSettings(
     uiState: LauncherUiState, actions: LauncherActions, onBack: () -> Unit,
     onClockStyle: () -> Unit, onIconPacks: () -> Unit, onFonts: () -> Unit, onListAppearance: () -> Unit, onAlphabet: () -> Unit,
-    onGraceButton: () -> Unit = {}, onCalendar: () -> Unit = {}, onWeather: () -> Unit = {}, onMediaPlayer: () -> Unit = {},
+    /** 上游 v1.2.4（P12）：壁纸设置页入口（新建 WallpaperSettings）。 */
+    onWallpaper: () -> Unit = {},
+    onGraceButton: () -> Unit = {}, onCalendar: () -> Unit = {}, onWeather: () -> Unit = {}, onSearch: () -> Unit = {}, onMediaPlayer: () -> Unit = {},
 ) {
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     val settings = uiState.settings
@@ -118,7 +120,7 @@ internal fun ThemeSettings(
             }
             item { SettingsHeading(stringResource(R.string.settings_personalization)) }
             item {
-                SettingsActionItem(stringResource(R.string.settings_clock_style), uiState.settings.clockStyle.layout.label(), 0, 9, "settings_clock_style", onClick = onClockStyle)
+                SettingsActionItem(stringResource(R.string.settings_clock_style), uiState.settings.clockStyle.layout.label(), 0, 11, "settings_clock_style", onClick = onClockStyle)
             }
             item {
                 val packs = settings.enabledIconPackPackages
@@ -128,38 +130,48 @@ internal fun ThemeSettings(
                     uiState.iconPackStatus == IconPackStatus.Unavailable -> stringResource(R.string.icon_pack_unavailable)
                     else -> packNames.joinToString(" → ")
                 }
-                SettingsActionItem(stringResource(R.string.settings_icons), summary, 1, 9, "settings_icon_pack") {
+                SettingsActionItem(stringResource(R.string.settings_icons), summary, 1, 11, "settings_icon_pack") {
                     onIconPacks()
                     actions.refreshIconPacks()
                 }
             }
             item {
-                SettingsActionItem(stringResource(R.string.settings_favorites_app_list), null, 2, 9, "settings_list_appearance", onClick = onListAppearance)
+                SettingsActionItem(stringResource(R.string.settings_favorites_app_list), null, 2, 11, "settings_list_appearance", onClick = onListAppearance)
             }
             item {
-                SettingsActionItem(stringResource(R.string.settings_alphabet), null, 3, 9, "settings_alphabet", onClick = onAlphabet)
+                SettingsActionItem(stringResource(R.string.settings_alphabet), null, 3, 11, "settings_alphabet", onClick = onAlphabet)
             }
             item {
                 val fonts = settings.fontLibrary.selected.map { appFontLabel(it) }
                 val systemFont = appFontLabel("system")
                 SettingsActionItem(stringResource(R.string.settings_font), fonts.joinToString(" → ").ifEmpty { systemFont },
-                    4, 9, "settings_font", onClick = onFonts)
+                    4, 11, "settings_font", onClick = onFonts)
+            }
+            // 上游 v1.2.4（P12）：壁纸页入口（压暗 / 模糊 / 壁纸设计器占位 / 选择壁纸）
+            item {
+                SettingsActionItem(stringResource(R.string.settings_wallpaper), null, 5, 11,
+                    "settings_wallpaper", onClick = onWallpaper)
             }
             item {
-                SettingsActionItem(stringResource(R.string.settings_grace_button), null, 5, 9,
+                SettingsActionItem(stringResource(R.string.settings_grace_button), null, 6, 11,
                     "settings_grace_button_appearance", onClick = onGraceButton)
             }
             item {
-                SettingsActionItem(stringResource(R.string.widget_calendar), null, 6, 9,
+                SettingsActionItem(stringResource(R.string.widget_calendar), null, 7, 11,
                     "settings_calendar_appearance", onClick = onCalendar)
             }
             item {
-                SettingsActionItem(stringResource(R.string.settings_weather), null, 7, 9,
+                SettingsActionItem(stringResource(R.string.settings_weather), null, 8, 11,
                     "settings_weather_appearance", onClick = onWeather)
             }
             item {
-                SettingsActionItem(stringResource(R.string.settings_media_player), null, 8, 9,
+                SettingsActionItem(stringResource(R.string.settings_media_player), null, 9, 11,
                     "settings_media_appearance", onClick = onMediaPlayer)
+            }
+            // 上游 v1.2.4（P12）：搜索外观入口（上游页为占位 SettingsPlaceholder）
+            item {
+                SettingsActionItem(stringResource(R.string.grace_settings_search_appearance), null, 10, 11,
+                    "settings_search_appearance", onClick = onSearch)
             }
             item { SettingsHeading(stringResource(R.string.settings_misc)) }
             item {
@@ -216,54 +228,6 @@ private fun AccentColorItem(isDynamic: Boolean, selectedColor: Int, style: Palet
                         Box(Modifier.size(8.dp).clip(CircleShape).background(
                             if (pager.settledPage == page) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
                         ))
-                    }
-                }
-            }
-        },
-    )
-}
-
-/** Keep the toggle and its expanding controls in one unchanged segmented outline. */
-@Composable
-internal fun WallpaperEffectItem(
-    title: String, summary: String, checked: Boolean, amount: Int, range: IntRange,
-    sliderLabel: String, index: Int, tag: String, defaultAmount: Int,
-    count: Int = 3, amountEnabled: Boolean = true, suffix: String = "%",
-    onToggle: (Boolean) -> Unit, onAmount: (Int) -> Unit,
-    extraContent: @Composable ColumnScope.() -> Unit = {},
-) {
-    val enabled = LocalSettingsStorageState.current.canEdit
-    var draft by remember(amount) { mutableFloatStateOf(amount.coerceIn(range).toFloat()) }
-    SegmentedListItem(
-        shapes = ListItemDefaults.segmentedShapes(index, count),
-        colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceBright),
-        content = {
-            Column(Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier.fillMaxWidth().testTag(tag)
-                        .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onToggle),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(title)
-                        Text(summary, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = checked, onCheckedChange = null, enabled = enabled,
-                        modifier = Modifier.testTag("${tag}_switch"))
-                }
-                AnimatedVisibility(visible = checked) {
-                    Column {
-                        DesignerSlider(
-                            label = sliderLabel, value = draft, default = defaultAmount.coerceIn(range).toFloat(),
-                            // Do not enqueue a Room transaction for every drag frame.
-                            onFinished = { onAmount(it.roundToInt().coerceIn(range)) },
-                            range = range.first.toFloat()..range.last.toFloat(),
-                            enabled = enabled && amountEnabled, tag = "${tag}_amount", suffix = suffix,
-                            onChange = { draft = it },
-                        )
-                        extraContent()
                     }
                 }
             }

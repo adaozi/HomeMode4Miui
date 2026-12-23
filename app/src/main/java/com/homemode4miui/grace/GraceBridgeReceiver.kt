@@ -20,6 +20,7 @@ import android.content.Intent
 import com.homemode4miui.bridge.BridgeTokenClient
 import com.homemode4miui.bridge.GraceBridge
 import com.homemode4miui.bridge.GraceSettingsBridge
+import com.homemode4miui.bridge.TasksWire
 import com.homemode4miui.util.ModLog
 
 class GraceBridgeReceiver(private val viewModel: GraceHomeViewModel) : BroadcastReceiver() {
@@ -37,10 +38,27 @@ class GraceBridgeReceiver(private val viewModel: GraceHomeViewModel) : Broadcast
                 viewModel.onBridgeMedia(media, art != null)
             }
             GraceBridge.ACTION_NOTIFICATIONS -> {
-                val notifications = runCatching {
-                    GraceBridge.decodeNotifications(intent.getStringExtra(GraceBridge.EXTRA_JSON))
-                }.getOrDefault(emptyMap())
-                viewModel.onBridgeNotifications(notifications)
+                // D8（G-4 / AP2 / AP3）：禁止 `runCatching{ decode }.getOrDefault(emptyMap())` ——
+                // 解码失败被伪装成「真没有通知」会让宿主静默清空所有行（G4/G5 反模式）。
+                // decodeNotifications 返回 Result 并已 ModLog.e；失败走 onBridgeNotificationError
+                // → 状态置 Error、保留上一份快照与图标、不清行；成功则连同图标字节与 meta.conn
+                // 一起交给 BridgeInbox（图标解码在 Dispatchers.Default，主线程零 PNG 解码）。
+                val blob = intent.getByteArrayExtra(GraceBridge.EXTRA_ICON_BLOB)
+                GraceBridge.decodeNotifications(intent.getStringExtra(GraceBridge.EXTRA_JSON), blob)
+                    .onSuccess { snapshot -> viewModel.onBridgeNotifications(snapshot) }
+                    .onFailure { error -> viewModel.onBridgeNotificationError(error) }
+            }
+            // G-1（2026-12-20）：Tasks.org 任务快照（模块 App 进程 TasksBridge 编码）。
+            // 解码失败走 onBridgeTasksError：保留上一份快照 + 状态置 Error（G4/G5），不清空。
+            GraceBridge.ACTION_TASKS -> {
+                TasksWire.decodeTasks(intent.getStringExtra(GraceBridge.EXTRA_JSON))
+                    .onSuccess { state -> viewModel.onBridgeTasks(state) }
+                    .onFailure { error -> viewModel.onBridgeTasksError(error) }
+            }
+            // G-1：任务完成回执（解锁勾选框 + 失败 Toast）
+            GraceBridge.ACTION_TASK_RESULT -> {
+                TasksWire.decodeTaskResult(intent.getStringExtra(GraceBridge.EXTRA_JSON))
+                    ?.let { (id, result) -> viewModel.onBridgeTaskResult(id, result) }
             }
             // B6.2 天气不再走广播：provider 白名单（com.miui.home=true /
             // com.homemode4miui=false）使读取上移宿主进程，GraceWeatherHostEngine
@@ -72,6 +90,8 @@ class GraceBridgeReceiver(private val viewModel: GraceHomeViewModel) : Broadcast
         fun intentFilter() = android.content.IntentFilter().apply {
             addAction(GraceBridge.ACTION_MEDIA)
             addAction(GraceBridge.ACTION_NOTIFICATIONS)
+            addAction(GraceBridge.ACTION_TASKS)
+            addAction(GraceBridge.ACTION_TASK_RESULT)
             addAction(GraceSettingsBridge.ACTION_SETTINGS_COMMAND)
         }
     }

@@ -219,6 +219,8 @@
     <string name="grace_button_open_app">Open app</string>
     <string name="grace_button_open_shortcut">Open shortcut</string>
     <string name="grace_button_tap">Single tap</string>
+    <!-- 上游 v1.2.1 新增；按契约 M4 用 grace_ 前缀，避免与宿主 com.miui.home 资源 id 撞号 -->
+    <string name="grace_icon_designer_apply_to_shortcuts">Also apply settings to shortcuts</string>
     <string name="icon_designer_adaptive_apps">Adaptive icons</string>
     <string name="icon_designer_add_tray">Add tray</string>
     <string name="icon_designer_add_tray_summary">Add a separate background behind single-layer icons</string>
@@ -963,6 +965,9 @@
     <string name="app_category_delete">Delete category</string>
     <string name="app_category_delete_confirmation">Delete “%1$s”? Its apps, folders, stacks, and shortcuts will be kept.</string>
     <string name="app_category_unavailable">This category is no longer available.</string>
+    <!-- D11b：类别星期条件（上游 1.3.1）。M4：新增文案用 grace_ 独立命名，避开宿主 com.miui.home 同名资源 id。 -->
+    <string name="grace_app_category_weekdays">Days of week</string>
+    <string name="grace_app_category_all_day">All day</string>
     <string name="grace_edit_folder">Edit folder</string>
     <string name="empty_folder">No apps in this folder</string>
     <string name="notification_unavailable">This notification is no longer available</string>
@@ -1339,4 +1344,79 @@
     <string name="grace_favorites_edit_hint">Favorites members are edited from the home screen (long-press → Edit favorites)</string>
     <string name="grace_category_member_count">%1$d</string>
     <string name="grace_category_more">+%1$d</string>
+
+    <!-- 上游 1.3.0（D11）：首页设置页 / 页面设置页新增文案。
+         grace_ 前缀独立命名（契约 M4：禁撞宿主 com.miui.home 资源 id）。 -->
+    <string name="grace_home_screen_enable">Enable home screen</string>
+    <string name="grace_home_disable_scrolling">Disable scrolling</string>
+    <string name="grace_home_disable_scrolling_summary">Lock the home screen. Some home screen content may be hidden.</string>
+    <string name="grace_home_disable_stretch">Disable stretch effect</string>
+    <string name="grace_settings_remember_screen_position">Remember screen position</string>
+    <string name="grace_settings_remember_screen_position_summary">Keep the last screen after unlocking or returning from an app. Turn off to return to the home screen.</string>
+
+    <!-- 上游 1.3.1（D8-0 F6）：通知弹层回复 / 进度相关文案。
+         grace_ 前缀独立命名（契约 M4：禁撞宿主 com.miui.home 资源 id）。
+         上游原名 notification_reply_hint / _send / _close / _sent /
+         notification_action_failed / notification_unlock_required /
+         notification_progress_label。 -->
+    <string name="grace_notification_reply_hint">Type a reply…</string>
+    <string name="grace_notification_reply_send">Send reply</string>
+    <string name="grace_notification_reply_close">Close reply</string>
+    <string name="grace_notification_reply_sent">Reply sent</string>
+    <string name="grace_notification_action_failed">This action is no longer available. Open the app to continue.</string>
+    <string name="grace_notification_unlock_required">Unlock your device to continue</string>
+    <string name="grace_notification_progress_label">Progress</string>
+
+    <!-- 上游 1.3.0（D5 文字阴影）：font_shadow_* 独立命名（契约 M4：禁撞宿主 com.miui.home 资源 id）。 -->
+    <string name="font_shadow_soft">Soft</string>
+    <string name="font_shadow_sharp">Sharp</string>
+    <string name="font_shadow_custom">Custom</string>
+    <string name="font_shadow_opacity">Shadow opacity</string>
+    <string name="font_shadow_blur">Blur</string>
+    <string name="font_shadow_offset_x">X offset</string>
+    <string name="font_shadow_offset_y">Y offset</string>
+    <string name="font_shadow_spread">Spread</string>
+    <string name="font_shadow_override">Override default shadow</string>
+    <string name="font_shadow_unsaved_message">Save changes to the font shadow before leaving?</string>
+    <!-- 上游 v1.2.4 同步（P12）：日历设置页复数文案（模块此前缺，CalendarSettings 移植需要） -->
+    <plurals name="calendar_sources_selected">
+        <item quantity="one">%1$d calendar selected</item>
+        <item quantity="other">%1$d calendars selected</item>
+    </plurals>
+    <plurals name="calendar_days_value">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <!-- P5b：AppDetailsSheet 复制包名反馈（M4：grace_ 前缀，勿复用宿主同名资源） -->
+    <string name="grace_package_copied">Copied %1$s</string>
+    <!-- D7：AppDetailsSheet 移除已保存快捷方式（上游 R.string.remove_shortcut*，模块无同名资源） -->
+    <string name="grace_remove_shortcut">Remove shortcut</string>
+    <string name="grace_remove_shortcut_confirmation">Remove “%1$s” from this launcher?</string>
+    <string name="grace_remove_shortcut_failed">Couldn’t remove this shortcut</string>
+    <!-- 弹层设置页：抽屉行内通知预览分组标题（模块独有，禁复用宿主同名资源，M4） -->
+    <string name="grace_popup_notification_previews_heading">Notification previews</string>
+    <!-- G-11①：弹层设置页通知动作四开关（M4：独立 grace_ 前缀名，勿复用宿主同名资源） -->
+    <string name="grace_popup_notification_actions_heading">Notification actions</string>
+    <string name="grace_popup_notification_actions">Action buttons</string>
+    <string name="grace_popup_notification_actions_summary">Show action buttons from notifications in the pop-up</string>
+    <string name="grace_popup_notification_direct_reply">Direct reply</string>
+    <string name="grace_popup_notification_direct_reply_summary">Reply to notifications directly from the pop-up</string>
+    <string name="grace_popup_notification_suggested_replies">Suggested replies</string>
+    <string name="grace_popup_notification_suggested_replies_summary">Show suggested reply chips for notifications</string>
+    <string name="grace_popup_notification_progress">Progress notifications</string>
+    <string name="grace_popup_notification_progress_summary">Show progress bars for notifications</string>
+    <!-- D13：TasksSettings 列表选择计数（M4：grace_ 前缀，避免复用宿主同名复数资源） -->
+    <plurals name="grace_tasks_lists_selected">
+        <item quantity="one">%1$d list selected</item>
+        <item quantity="other">%1$d lists selected</item>
+    </plurals>
+    <!-- G-15：搜索外观入口（M4 独立前缀名） -->
+    <string name="grace_settings_search_appearance">Search appearance</string>
+    <!-- G-9/G-16（2026-12-20）：分区标题符号外观 + 应用列表三开关（M4 独立 grace_ 前缀名） -->
+    <string name="grace_list_symbol_heading">Symbol</string>
+    <string name="grace_list_hide_symbol">Hide symbol</string>
+    <string name="grace_list_app_list_heading">App list</string>
+    <string name="grace_list_show_grace_launcher">Grace section</string>
+    <string name="grace_list_show_grace_settings">Grace settings entry</string>
+    <string name="grace_list_align_with_home">Align with home</string>
 </resources>

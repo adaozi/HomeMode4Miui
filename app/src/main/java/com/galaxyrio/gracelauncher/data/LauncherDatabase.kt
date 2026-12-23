@@ -40,6 +40,8 @@ data class LauncherSettingsEntity(
     val allowHapticFeedback: Boolean,
     /** 上游 1.2.4（DB v33）：屏幕旋转开关，默认允许。 */
     @ColumnInfo(defaultValue = "1") val allowScreenRotation: Boolean = true,
+    /** 上游 1.3.0（DB v35）：记住桌面位置 / 熄屏后回第一页。 */
+    @ColumnInfo(defaultValue = "0") val rememberScreenPosition: Boolean = false,
     val useDynamicColors: Boolean,
     val themeColor: Int,
     @ColumnInfo(defaultValue = "'TonalSpot'") val paletteStyle: String = "TonalSpot",
@@ -77,6 +79,13 @@ data class LauncherSettingsEntity(
     val fontLibraryJson: String? = null,
     /** 上游 1.2.4（DB v29）：逐元素字体颜色（集中管理）。 */
     val fontColorsJson: String? = null,
+    /**
+     * 上游 1.3.0（DB v36）：文字阴影（预设/不透明度/模糊/偏移/扩散/颜色）。
+     * 注：不标 @ColumnInfo(defaultValue="NULL") —— 旧 v36 全新安装的库该列无 SQL 默认值，
+     * 旧 v35 升级库由旧迁移建为 DEFAULT NULL；保持期望默认值为 null 两种库都能通过
+     * Room 校验（Room 仅当实体声明了 defaultValue 才比对）。
+     */
+    val fontShadowJson: String? = null,
     val listAppearanceJson: String? = null,
     @ColumnInfo(defaultValue = "1") val applyFontToSettings: Boolean = true,
     val privateSpaceJson: String? = null,
@@ -105,6 +114,11 @@ data class LauncherFolderEntity(
     @ColumnInfo(defaultValue = "0") val autoHideApps: Boolean = false,
     /** 上游同步 1.2.0：横向应用堆标记（与文件夹共用成员/位置存储）。 */
     @ColumnInfo(defaultValue = "0") val isAppStack: Boolean = false,
+    /**
+     * 上游 1.3.1（DB v35，E-4 重排迁移号 2026-12-20）：文件夹 Widget 堆叠列。
+     * 本批只对齐 DB schema（列/迁移号），Widget 堆叠功能本身待同步 1.3.x 时再实现。
+     */
+    @ColumnInfo(defaultValue = "NULL") val widgetStackJson: String? = null,
 )
 
 @Dao
@@ -153,7 +167,7 @@ abstract class LauncherSettingsDao {
     entities = [LauncherSettingsEntity::class, HiddenAppEntity::class,
         LauncherFolderEntity::class, ItemIconEntity::class,
         SavedShortcutEntity::class, AppPopupEntity::class],
-    version = 34,
+    version = 37,
     exportSchema = true,
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -425,6 +439,43 @@ abstract class LauncherDatabase : RoomDatabase() {
         }
 
         /**
+         * E-4（2026-12-20 决策：重排迁移号，对齐上游 1.3.1 DB v37 schema）：
+         * 上游编号：34→35 folders.widgetStackJson / 35→36 fontShadowJson /
+         * 36→37 rememberScreenPosition。模块旧版曾把 rememberScreenPosition 放 34→35、
+         * fontShadowJson 放 35→36（与上游同号不同义）。
+         *
+         * 已装机用户兼容：旧模块 v35/v36 的库里 rememberScreenPosition 已存在、folders 缺
+         * widgetStackJson；旧 v34 无 rememberScreenPosition。Room 只执行 > 当前版本 的迁移，
+         * 故 36→37 用 [ensureColumn] 自愈补列（三列都检查），任意旧版本起点升级后最终
+         * schema 都与上游 v37 逐列一致，且不会重复 ADD COLUMN / 丢用户数据。
+         */
+        val Migration34To35 = object : Migration(34, 35) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.ensureColumn("folders", "widgetStackJson", "TEXT DEFAULT NULL")
+            }
+        }
+
+        /** 上游 1.3.0：文字阴影（fontShadowJson）。 */
+        val Migration35To36 = object : Migration(35, 36) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.ensureColumn("launcher_settings", "fontShadowJson", "TEXT DEFAULT NULL")
+            }
+        }
+
+        /**
+         * E-4：v36 → v37（上游 36→37 = rememberScreenPosition）+ 旧模块库自愈：
+         * 旧 v35/v36 已含 rememberScreenPosition 但缺 folders.widgetStackJson；旧 v34 经
+         * 34→35/35→36 已补齐前两列。三条 ensureColumn 幂等，最终与上游 v37 完全对齐。
+         */
+        val Migration36To37 = object : Migration(36, 37) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.ensureColumn("folders", "widgetStackJson", "TEXT DEFAULT NULL")
+                db.ensureColumn("launcher_settings", "fontShadowJson", "TEXT DEFAULT NULL")
+                db.ensureColumn("launcher_settings", "rememberScreenPosition", "INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /**
          * 宿主适配：库文件落 databases/custom/grace_launcher.db（对齐底座独立 DB 目录惯例）。
          * hotfix1（装机 2026-10-08 实锤）：getDatabasePath("custom/x.db") 走 ContextImpl
          * makeFilename —— 无条件拒绝带路径分隔符的名字，直接 IllegalArgumentException
@@ -452,7 +503,25 @@ abstract class LauncherDatabase : RoomDatabase() {
                 // Room 降级无迁移路径 → snapshot build 全挂（第四桌面应用/设置装载失败）。
                 // 仅降级时销毁重建（升级仍走迁移链），用户数据以桌面重置为代价换取功能恢复。
                 .fallbackToDestructiveMigrationOnDowngrade()
-                .addMigrations(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28, Migration28To29, Migration29To30, Migration30To31, Migration31To32, Migration32To33, Migration33To34).build().also { instance = it }
+                .addMigrations(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28, Migration28To29, Migration29To30, Migration30To31, Migration31To32, Migration32To33, Migration33To34, Migration34To35, Migration35To36, Migration36To37).build().also { instance = it }
         }
     }
+}
+
+/** E-4：幂等加列 —— SQLite 无 `ADD COLUMN IF NOT EXISTS`，先查 PRAGMA table_info。 */
+private fun SupportSQLiteDatabase.hasColumn(table: String, column: String): Boolean =
+    query("PRAGMA table_info($table)").use { cursor ->
+        val nameIndex = cursor.getColumnIndex("name")
+        var found = false
+        while (cursor.moveToNext()) {
+            if (nameIndex >= 0 && cursor.getString(nameIndex) == column) {
+                found = true
+                break
+            }
+        }
+        found
+    }
+
+private fun SupportSQLiteDatabase.ensureColumn(table: String, column: String, definition: String) {
+    if (!hasColumn(table, column)) execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
 }

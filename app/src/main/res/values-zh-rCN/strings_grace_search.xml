@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- G-8（上游 v1.2.4 搜索补齐）新增文案 · 简体中文（与 values/strings_grace_search.xml 对应） -->
+<resources>
+    <!-- 搜索页（宿主进程） -->
+    <string name="grace_search_open_settings">搜索设置</string>
+    <string name="grace_search_internet_result">搜索网络</string>
+    <string name="grace_search_unavailable">无法打开该项目</string>
+    <string name="grace_search_unnamed_contact">未命名联系人</string>
+
+    <!-- 搜索设置页 · 联系人权限引导（模块 App 进程；READ_CONTACTS 属宿主 com.miui.home） -->
+    <string name="grace_search_contacts_permission_title">系统桌面联系人权限</string>
+    <string name="grace_search_contacts_permission_missing">系统桌面尚未获得联系人权限，点击前往应用设置开启「联系人」权限。</string>
+    <string name="grace_search_contacts_permission_unsupported">当前系统桌面未声明联系人权限，无法使用联系人搜索。</string>
+    <string name="grace_search_contacts_permission_unknown">未能确认系统桌面的联系人权限状态，点击前往应用设置查看。</string>
+    <string name="grace_search_contacts_permission_unavailable_toast">无法打开系统桌面设置</string>
+</resources>

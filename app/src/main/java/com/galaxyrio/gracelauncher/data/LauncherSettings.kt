@@ -14,6 +14,8 @@ data class LauncherSettings(
     val showBatteryPercentage: Boolean = true,
     val allowHapticFeedback: Boolean = true,
     val allowScreenRotation: Boolean = true,
+    /** 上游 1.3.0：记住桌面位置（关闭 = 熄屏/解锁后总是回第一页）。 */
+    val rememberScreenPosition: Boolean = false,
     val useDynamicColors: Boolean = true,
     val themeColor: Int = DEFAULT_THEME_COLOR,
     val paletteStyle: PaletteStyle = PaletteStyle.TonalSpot,
@@ -51,6 +53,8 @@ data class LauncherSettings(
     val appFontId: String? = null,
     val fontLibrary: FontLibrary = FontLibrary(),
     val fontColors: FontColors = FontColors(),
+    /** 上游 1.3.0：文字阴影（全局；组件级覆盖走 FontShadowOverride）。 */
+    val fontShadow: FontShadow = FontShadow(),
     val listAppearance: ListAppearance = ListAppearance(),
     val applyFontToSettings: Boolean = true,
     val privateSpace: ProfileSettings = ProfileSettings(),

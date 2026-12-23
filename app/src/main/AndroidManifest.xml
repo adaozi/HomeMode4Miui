@@ -7,6 +7,16 @@
          在系统「使用情况访问」里授权本应用，读到数据后经桥推进宿主桌面。 -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
 
+    <!-- 日历源读取已上移宿主 com.miui.home（宿主自身持有 READ_CALENDAR），
+         设置页只读宿主快照回带，模块 App 进程不声明 READ_CALENDAR，避免第二次弹框。 -->
+
+    <!-- G7（Tasks.org 7 项 action）：Tasks.org 本地 API 用自定义危险权限保护
+         content://org.tasks.api provider。未安装 Tasks.org 时这两个 permission 声明
+         被系统忽略，TasksRepository.read() 会先降级为 NotInstalled/UpdateRequired，
+         不会产生死链（契约 G5）。 -->
+    <uses-permission android:name="org.tasks.permission.READ_TASKS" />
+    <uses-permission android:name="org.tasks.permission.WRITE_TASKS" />
+
     <!-- hotfix7：包可见性。设置页（模块 App 进程）的应用选择列表自建应用清单
          （AppRepository PackageManager MAIN/LAUNCHER 查询），Android 11+ 无此声明
          只能看到系统默认可见的少数应用 —— 隐藏应用/文件夹/图标包等所有选应用入口
@@ -19,6 +29,10 @@
         <!-- B6.2：小米天气 WeatherProvider 包可见性（Android 11+ resolveContentProvider
              需要 authority 声明，否则 query content://weather 直接读不到）。 -->
         <provider android:authorities="weather" />
+        <!-- G7：Tasks.org 包可见性（Android 11+ resolveContentProvider /
+             getLaunchIntentForPackage 需 package 或 authority 声明，否则装了也查不到）。 -->
+        <package android:name="org.tasks" />
+        <provider android:authorities="org.tasks.api" />
     </queries>
 
     <application

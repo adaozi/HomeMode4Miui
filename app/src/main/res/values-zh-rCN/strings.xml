@@ -74,6 +74,8 @@
     <string name="icon_designer_all">全部</string>
     <string name="icon_designer_choose_app">选择应用</string>
     <string name="icon_designer_color">颜色</string>
+    <!-- 上游 v1.2.1 新增；按契约 M4 用 grace_ 前缀 -->
+    <string name="grace_icon_designer_apply_to_shortcuts">同时套用到快捷方式</string>
     <string name="icon_designer_color_done">完成</string>
     <string name="icon_designer_color_presets">预设颜色</string>
     <string name="icon_designer_cookie_sides">Cookie · %1$d 边</string>
@@ -963,6 +965,9 @@
     <string name="app_category_delete">删除类别</string>
     <string name="app_category_delete_confirmation">删除“%1$s”？其中的应用、文件夹、应用堆叠和快捷方式会保留。</string>
     <string name="app_category_unavailable">此类别已不可用。</string>
+    <!-- D11b：类别星期条件（上游 1.3.1）。M4：新增文案用 grace_ 独立命名，避开宿主 com.miui.home 同名资源 id。 -->
+    <string name="grace_app_category_weekdays">星期几</string>
+    <string name="grace_app_category_all_day">全天</string>
     <string name="grace_edit_folder">编辑文件夹</string>
     <string name="empty_folder">文件夹中暂无应用</string>
     <string name="notification_unavailable">这条通知已不可用</string>
@@ -1306,4 +1311,59 @@
     <string name="grace_favorites_edit_hint">收藏成员请在桌面长按 →「编辑收藏」中修改</string>
     <string name="grace_category_member_count">%1$d</string>
     <string name="grace_category_more">+%1$d</string>
+
+    <!-- 上游 1.3.0（D11）：首页设置页 / 页面设置页新增文案（grace_ 前缀，契约 M4） -->
+    <string name="grace_home_screen_enable">启用首页</string>
+    <string name="grace_home_disable_scrolling">锁定滚动</string>
+    <string name="grace_home_disable_scrolling_summary">锁定首页滚动。部分首页内容可能会被隐藏。</string>
+    <string name="grace_home_disable_stretch">关闭拉伸效果</string>
+    <string name="grace_settings_remember_screen_position">记住桌面位置</string>
+    <string name="grace_settings_remember_screen_position_summary">解锁或从应用返回时保留上次所在的页面。关闭后总是回到首页。</string>
+
+    <!-- 上游 1.3.1（D8-0 F6）：通知弹层回复 / 进度相关文案（grace_ 前缀，契约 M4） -->
+    <string name="grace_notification_reply_hint">输入回复…</string>
+    <string name="grace_notification_reply_send">发送回复</string>
+    <string name="grace_notification_reply_close">关闭回复</string>
+    <string name="grace_notification_reply_sent">已回复</string>
+    <string name="grace_notification_action_failed">此操作已失效，请打开应用继续</string>
+    <string name="grace_notification_unlock_required">请先解锁设备</string>
+    <string name="grace_notification_progress_label">进度</string>
+    <!-- 上游 v1.2.4 同步（P12）：日历设置页复数文案 -->
+    <plurals name="calendar_sources_selected">
+        <item quantity="other">已选择 %1$d 个日历</item>
+    </plurals>
+    <plurals name="calendar_days_value">
+        <item quantity="other">%1$d 天</item>
+    </plurals>
+    <!-- P5b：AppDetailsSheet 复制包名反馈（M4：grace_ 前缀，勿复用宿主同名资源） -->
+    <string name="grace_package_copied">已复制 %1$s</string>
+    <!-- D7：AppDetailsSheet 移除已保存快捷方式 -->
+    <string name="grace_remove_shortcut">移除快捷方式</string>
+    <string name="grace_remove_shortcut_confirmation">从本桌面移除“%1$s”？</string>
+    <string name="grace_remove_shortcut_failed">无法移除该快捷方式</string>
+    <!-- 弹层设置页：抽屉行内通知预览分组标题 -->
+    <string name="grace_popup_notification_previews_heading">通知预览</string>
+    <!-- G-11①：通知动作四开关中文 -->
+    <string name="grace_popup_notification_actions_heading">通知操作</string>
+    <string name="grace_popup_notification_actions">操作按钮</string>
+    <string name="grace_popup_notification_actions_summary">在弹层中显示通知自带的操作按钮</string>
+    <string name="grace_popup_notification_direct_reply">直接回复</string>
+    <string name="grace_popup_notification_direct_reply_summary">在弹层中直接回复通知</string>
+    <string name="grace_popup_notification_suggested_replies">建议回复</string>
+    <string name="grace_popup_notification_suggested_replies_summary">为通知显示建议回复选项</string>
+    <string name="grace_popup_notification_progress">进度通知</string>
+    <string name="grace_popup_notification_progress_summary">显示通知的进度条</string>
+    <!-- D13：TasksSettings 列表选择计数 -->
+    <plurals name="grace_tasks_lists_selected">
+        <item quantity="other">已选择 %1$d 个列表</item>
+    </plurals>
+    <!-- G-15：搜索外观入口（M4 独立前缀名） -->
+    <string name="grace_settings_search_appearance">搜索外观</string>
+    <!-- G-9/G-16（2026-12-20）：分区标题符号外观 + 应用列表三开关 -->
+    <string name="grace_list_symbol_heading">符号</string>
+    <string name="grace_list_hide_symbol">隐藏符号</string>
+    <string name="grace_list_app_list_heading">应用列表</string>
+    <string name="grace_list_show_grace_launcher">显示 Grace 分组</string>
+    <string name="grace_list_show_grace_settings">显示 Grace 设置入口</string>
+    <string name="grace_list_align_with_home">与主页对齐</string>
 </resources>

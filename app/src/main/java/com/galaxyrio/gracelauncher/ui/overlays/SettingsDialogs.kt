@@ -4,6 +4,11 @@
  *   尾部三个对话框（TextEntryDialog / FolderPlacementDialog / DeleteFolderDialog）。
  * C 组（C1）搬运：本仓 HomeSheets.kt 为 P4 裁剪版（无弹层对话框段），设置页
  *   ProductivitySettings / PrivateSpaceSettings 消费这三个组件，故拆出独立文件。
+ *
+ * P5b 签名对齐（上游 v1.2.4 LauncherSheets.kt）：
+ *   - FolderPlacementDialog 补 titleRes（上游 :507）—— 应用堆复用同一对话框换标题；
+ *   - DeleteFolderDialog 补 appStack（上游 :538）—— 应用堆删除文案区分。
+ *   TextEntryDialog / FolderPlacementChoice 与上游逐字相同，未改。
  */
 package com.galaxyrio.gracelauncher.ui.overlays
 
@@ -51,10 +56,10 @@ internal fun TextEntryDialog(title: String, initial: String, onDismiss: () -> Un
 
 @Composable
 internal fun FolderPlacementDialog(selected: FolderPlacement, appListAtBottom: Boolean,
-    onDismiss: () -> Unit, onSelect: (FolderPlacement, Boolean) -> Unit) {
+    onDismiss: () -> Unit, titleRes: Int = R.string.settings_folder_placement, onSelect: (FolderPlacement, Boolean) -> Unit) {
     var placement by remember { mutableStateOf(selected) }
     var atBottom by remember { mutableStateOf(appListAtBottom) }
-    AlertDialog(onDismissRequest = onDismiss, shape = RoundedCornerShape(40.dp), title = { Text(stringResource(R.string.settings_folder_placement)) },
+    AlertDialog(onDismissRequest = onDismiss, shape = RoundedCornerShape(40.dp), title = { Text(stringResource(titleRes)) },
         text = { Column {
             FolderPlacementChoice(stringResource(R.string.settings_folder_favorites), placement.inFavorites,
                 Modifier.testTag("folder_placement:Favorites")) { placement = placement.withFavorites(it) }
@@ -82,9 +87,9 @@ private fun FolderPlacementChoice(title: String, checked: Boolean, modifier: Mod
 }
 
 @Composable
-internal fun DeleteFolderDialog(name: String, onDismiss: () -> Unit, onDelete: () -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss, shape = RoundedCornerShape(40.dp), title = { Text(stringResource(R.string.settings_folder_delete)) },
-        text = { Text(stringResource(R.string.settings_folder_delete_confirmation, name)) },
+internal fun DeleteFolderDialog(name: String, onDismiss: () -> Unit, appStack: Boolean = false, onDelete: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, shape = RoundedCornerShape(40.dp), title = { Text(stringResource(if (appStack) R.string.app_stack_delete else R.string.settings_folder_delete)) },
+        text = { Text(stringResource(if (appStack) R.string.app_stack_delete_confirmation else R.string.settings_folder_delete_confirmation, name)) },
         confirmButton = { TextButton(onClick = onDelete, modifier = Modifier.testTag("folder_confirm_delete")) {
             Text(stringResource(R.string.settings_delete), color = MaterialTheme.colorScheme.error)
         } }, dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } })

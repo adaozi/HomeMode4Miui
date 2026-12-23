@@ -48,19 +48,28 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.homemode4miui.R // P4：模块 namespace，R 类随之（原版为 com.galaxyrio.gracelauncher.R）
 import com.galaxyrio.gracelauncher.data.LauncherApp
+import com.galaxyrio.gracelauncher.data.SearchName
+import com.galaxyrio.gracelauncher.data.SearchQuery
+import com.galaxyrio.gracelauncher.ui.components.AppIcon
 import com.galaxyrio.gracelauncher.ui.components.LauncherSearchBar
+import com.galaxyrio.gracelauncher.ui.settings.LocalSettingsBottomInset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.Collator
 
 private data class WidgetEntry(val info: AppWidgetProviderInfo, val label: String) {
     val key get() = info.provider.flattenToString() + ":" + info.profile
+    // P7（v1.2.4）：上游用 SearchNames 多字段打分；本模块 data 层只有单字段 SearchName，
+    // 复用它替代旧的 contains 裸匹配（不新建 data 文件，跨批零冲突）。
+    val searchName = SearchName(label)
 }
 
 private data class WidgetAppGroup(
     val key: String, val packageName: String, val label: String,
     val app: LauncherApp, val widgets: List<WidgetEntry>,
-)
+) {
+    val searchName = SearchName(label)
+}
 
 @Composable
 internal fun WidgetPicker(providers: List<AppWidgetProviderInfo>?, busy: Boolean, apps: List<LauncherApp>, onBack: () -> Unit, onSelect: (AppWidgetProviderInfo) -> Unit) {
@@ -73,10 +82,10 @@ internal fun WidgetPicker(providers: List<AppWidgetProviderInfo>?, busy: Boolean
         value = providers?.let { withContext(Dispatchers.IO) { loadWidgetGroups(context, it, apps) } }
     }
     val filtered = remember(groups, query) {
-        val term = query.trim()
+        val term = SearchQuery(query, fuzzy = false)
         groups.orEmpty().mapNotNull { app ->
-            if (term.isEmpty() || app.label.contains(term, true) || app.packageName.contains(term, true)) app
-            else app.widgets.filter { it.label.contains(term, true) }.takeIf { it.isNotEmpty() }?.let { app.copy(widgets = it) }
+            if (term.literal.isEmpty() || app.searchName.score(term) != null || app.packageName.contains(term.literal, true)) app
+            else app.widgets.filter { it.searchName.score(term) != null }.takeIf { it.isNotEmpty() }?.let { app.copy(widgets = it) }
         }
     }
     val toggle: (String) -> Unit = { key -> expandedApps = if (key in expandedApps) expandedApps - key else expandedApps + key }
@@ -99,7 +108,7 @@ internal fun WidgetPicker(providers: List<AppWidgetProviderInfo>?, busy: Boolean
                 if (groups == null || busy) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 } else {
-                    WidgetGroups(filtered, expandedApps, !busy, toggle, onSelect, Modifier.weight(1f))
+                    WidgetGroups(filtered, expandedApps, true, toggle, onSelect, Modifier.weight(1f))
                 }
             }
         }
@@ -111,7 +120,7 @@ private fun WidgetGroups(
     groups: List<WidgetAppGroup>, expandedApps: List<String>, enabled: Boolean,
     onToggle: (String) -> Unit, onSelect: (AppWidgetProviderInfo) -> Unit, modifier: Modifier = Modifier,
 ) {
-    LazyColumn(modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(bottom = 24.dp + LocalSettingsBottomInset.current)) {
         if (groups.isEmpty()) item {
             Text(stringResource(R.string.widget_none), Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -123,7 +132,7 @@ private fun WidgetGroups(
                 ListItem(
                     onClick = { onToggle(app.key) }, enabled = enabled,
                     modifier = Modifier.animateItem().testTag("widget_app:${app.key}").semantics { stateDescription = expansion },
-                    leadingContent = { WidgetAppIcon(app.app.icon) },
+                    leadingContent = { AppIcon(app.app, size = 44.dp) },
                     content = { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text(pluralStringResource(R.plurals.widget_count, app.widgets.size, app.widgets.size)) },
                     trailingContent = { Icon(painterResource(R.drawable.ms_expand_more), null, Modifier.rotate(angle)) },

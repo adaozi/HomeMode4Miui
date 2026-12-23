@@ -97,6 +97,47 @@ internal val LocalFontLibrary = androidx.compose.runtime.staticCompositionLocalO
 private val loggedFontFailures: MutableSet<String> =
     java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
+// ---- v2.9.190（重启手机后字体回落内置修复）：解析不完整可重试 ----
+// 宿主导入字体在重启手机后首次解析时可能暂时不可得（宿主进程先起、模块进程/Provider
+// 尚未就绪）：此时 fallback 链只缺导入 id、仍会命中后面的内置字体，看起来就是
+// "默认字体"。旧行为有两层永久化：FontBridgePull 一次性负缓存 + faces 结果缓存。
+// 这里补第三层：解析不完整（families 少于目标 id）不写 faces 缓存，并按退避周期递增
+// 进程级重试信号，驱动 rememberAppFontFamily 重建 FontFamily（SelectedFont 携 generation，
+// 保证 Compose 视为新请求重新走 loader）。
+private const val FONT_RESOLVE_MAX_RETRIES = 6
+private val fontResolveRetryTick = androidx.compose.runtime.mutableIntStateOf(0)
+private val fontResolveRetryLock = Any()
+private val fontResolvePending = mutableSetOf<List<String>>()
+private val fontResolveAttempts = mutableMapOf<List<String>, Int>()
+private val fontResolveRetryHandler by lazy {
+    android.os.Handler(android.os.Looper.getMainLooper())
+}
+
+private fun scheduleFontResolveRetry(ids: List<String>) {
+    val delayMs: Long
+    synchronized(fontResolveRetryLock) {
+        if (!fontResolvePending.add(ids)) return
+        val attempt = (fontResolveAttempts[ids] ?: 0) + 1
+        if (attempt > FONT_RESOLVE_MAX_RETRIES) {
+            fontResolvePending.remove(ids)
+            return
+        }
+        fontResolveAttempts[ids] = attempt
+        delayMs = 1000L shl (attempt - 1).coerceAtMost(2) // 1s / 2s / 4s / 4s…
+    }
+    fontResolveRetryHandler.postDelayed({
+        synchronized(fontResolveRetryLock) { fontResolvePending.remove(ids) }
+        fontResolveRetryTick.intValue += 1
+    }, delayMs)
+}
+
+private fun clearFontResolveRetry(ids: List<String>) {
+    synchronized(fontResolveRetryLock) {
+        fontResolvePending.remove(ids)
+        fontResolveAttempts.remove(ids)
+    }
+}
+
 /** 上游 v1.1.8 语义：ids = (显式 id + 字体库 selected)；首位系统 = Default，纯 Josefin = 内置，其余库链。 */
 @Composable
 internal fun rememberAppFontFamily(id: String?, library: FontLibrary = LocalFontLibrary.current,
@@ -104,7 +145,9 @@ internal fun rememberAppFontFamily(id: String?, library: FontLibrary = LocalFont
     // hotfix（appFont 桌面接线补漏）：桌面须传模块 Context（资产解析/导入文件解析），
     // 见 GraceHomeRoot。整体 runCatching：字体解析任何异常绝不逃出重组。
     val ambient = context ?: androidx.compose.ui.platform.LocalContext.current
-    return remember(id, library, ambient) {
+    // v2.9.190：订阅进程级重试信号 —— 解析不完整时按退避重建 FontFamily 重新解析。
+    val retryTick = fontResolveRetryTick.intValue
+    return remember(id, library, ambient, retryTick) {
         runCatching {
             val ids = (listOfNotNull(id) + library.selected).distinct()
             when {
@@ -115,13 +158,17 @@ internal fun rememberAppFontFamily(id: String?, library: FontLibrary = LocalFont
                 // 只有随字体对象携带的 context 才进加载链。
                 ids == listOf(FontLibrary.Josefin) ->
                     FontFamily((100..700 step 100).map { LauncherFont(ambient, FontWeight(it)) })
-                else -> FontFamily((100..900 step 100).map { SelectedFont(ids, ambient, FontWeight(it)) })
+                else -> FontFamily((100..900 step 100).map { SelectedFont(ids, ambient, FontWeight(it), retryTick) })
             }
         }.getOrElse { error ->
             if (loggedFontFailures.add(id ?: "null:" + library.hashCode())) {
                 ModLog.e("app font family failed, fallback Josefin (id=${id?.take(32)})", error)
             }
-            LauncherFontFamily
+            // v2.9.190：兜底也必须带解析 context（顶层 LauncherFontFamily 的 fontContext=null，
+            // 走宿主 resolver context = 宿主 assets 无模块字体，会再失败 → 系统默认字体）。
+            runCatching {
+                FontFamily((100..700 step 100).map { LauncherFont(ambient, FontWeight(it)) })
+            }.getOrDefault(LauncherFontFamily)
         }
     }
 }
@@ -133,6 +180,9 @@ private data class SelectedFont(
      *  FontFamilyResolver（宿主根），不可信 —— loader 优先用本字段。 */
     val fontContext: Context?,
     override val weight: FontWeight,
+    /** v2.9.190：解析重试代际（随 fontResolveRetryTick 递增）—— 新 FontFamily 实体强制
+     *  Compose 不命中旧解析结果缓存，重新调用 awaitLoad。 */
+    val generation: Int = 0,
 ) : AndroidFont(
     loadingStrategy = FontLoadingStrategy.Async,
     typefaceLoader = SelectedTypefaceLoader,
@@ -155,18 +205,31 @@ private object SelectedTypefaceLoader : AndroidFont.TypefaceLoader {
         synchronized(faces) {
             faces.get(choice) ?: run {
                 // minSdk 33：上游 API<29 的 primaryTypeface 分支不搬运（Josefin 权重上限 700）。
-                val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     SelectedTypefaceApi29.build(effective, choice.ids, weight)
                 } else {
-                    runCatching { launcherTypeface(context, weight.coerceIn(100, 700)) }
-                        .getOrNull() ?: Typeface.create(Typeface.DEFAULT, weight, false)
+                    ResolvedTypeface(
+                        runCatching { launcherTypeface(context, weight.coerceIn(100, 700)) }
+                            .getOrNull() ?: Typeface.create(Typeface.DEFAULT, weight, false),
+                        complete = true,
+                    )
                 }
-                faces.put(choice, result)
-                result
+                if (resolved.complete) {
+                    faces.put(choice, resolved.typeface)
+                    clearFontResolveRetry(choice.ids)
+                } else {
+                    // v2.9.190：不完整结果（导入字体暂不可得 → 仅剩内置 fallback）不缓存，
+                    // 退避后重建 family 再解析；失败/回落不能成为进程级终态。
+                    scheduleFontResolveRetry(choice.ids)
+                }
+                resolved.typeface
             }
         }
     }
 }
+
+/** v2.9.190：解析结果 + 是否链上所有 id 都成功（false = 有导入字体被丢弃，需重试）。 */
+private data class ResolvedTypeface(val typeface: Typeface, val complete: Boolean)
 
 /** Keep API 29-only types and their caches out of the loader used on Android 9. */
 @RequiresApi(Build.VERSION_CODES.Q)
@@ -184,8 +247,9 @@ private object SelectedTypefaceApi29 {
     }
 
     // Access is serialized by SelectedTypefaceLoader's face-cache lock.
-    fun build(context: Context, ids: List<String>, weight: Int): Typeface {
-        val families = ids.takeWhile { it != AppFont.System.id }.mapNotNull { id -> runCatching {
+    fun build(context: Context, ids: List<String>, weight: Int): ResolvedTypeface {
+        val wanted = ids.takeWhile { it != AppFont.System.id }
+        val families = wanted.mapNotNull { id -> runCatching {
             val base = buffers.get(id) ?: when (id) {
                 FontLibrary.Josefin -> PlatformFont.Builder(context.assets, PRIMARY_FONT_ASSET).build()
                 AppFont.NotoSans.id -> PlatformFont.Builder(context.assets, "fonts/noto_sans.ttf").build()
@@ -211,7 +275,19 @@ private object SelectedTypefaceApi29 {
                         logOnce("src:$id", "id=$id store=${store != null} mirror=${mirror != null} " +
                             "ctx=${context.javaClass.simpleName} filesDir=${runCatching { context.filesDir }.getOrNull()} " +
                             "hostDir=[$hostDirList] user0Dir=[$user0DirList]")
-                        (store ?: mirror)?.let { PlatformFont.Builder(it).build() }
+                        fun buildFile(file: java.io.File?): PlatformFont? = file?.let {
+                            runCatching { PlatformFont.Builder(it).build() }
+                                .onFailure { error ->
+                                    if (logged.add("builderr:$id:${it.path}")) {
+                                        ModLog.e("SelectedTypeface id=$id build failed path=${it.path}", error)
+                                    }
+                                }.getOrNull()
+                        }
+                        // v2.9.190：候选构建失败（含可 stat 不可读的旧副本）时继续试镜像副本，
+                        // 仍失败再显式拉一次（FontBridgePull 自带冷却，不会反复阻塞）。
+                        buildFile(store) ?: buildFile(mirror) ?: buildFile(
+                            runCatching { com.homemode4miui.bridge.FontBridgePull.pull(context, id) }.getOrNull()
+                        )
                     }
             }?.also { buffers.put(id, it) }
             base?.let {
@@ -240,13 +316,23 @@ private object SelectedTypefaceApi29 {
         }.getOrNull() }
         if (families.isEmpty()) {
             logOnce("fallback:$ids:$weight", "ALL SOURCES FAILED -> default fallback ids=$ids w=$weight")
-            return Typeface.create(Typeface.DEFAULT, weight, false)
+            return ResolvedTypeface(Typeface.create(Typeface.DEFAULT, weight, false), complete = false)
         }
-        logOnce("ok:$ids", "resolved ids=$ids families=${families.size} w=$weight")
-        val builder = Typeface.CustomFallbackBuilder(families.first())
-        families.drop(1).take(Typeface.CustomFallbackBuilder.getMaxCustomFallbackCount() - 1).forEach(builder::addCustomFallback)
-        return builder.setStyle(PlatformFontStyle(weight, PlatformFontStyle.FONT_SLANT_UPRIGHT))
-            .setSystemFallback("sans-serif").build()
+        val complete = families.size == wanted.size
+        if (complete) logOnce("ok:$ids", "resolved ids=$ids families=${families.size} w=$weight")
+        else logOnce("partial:$ids:$weight", "PARTIAL resolved ids=$ids families=${families.size}/${wanted.size} w=$weight")
+        return runCatching {
+            val builder = Typeface.CustomFallbackBuilder(families.first())
+            families.drop(1).take(Typeface.CustomFallbackBuilder.getMaxCustomFallbackCount() - 1).forEach(builder::addCustomFallback)
+            ResolvedTypeface(
+                builder.setStyle(PlatformFontStyle(weight, PlatformFontStyle.FONT_SLANT_UPRIGHT))
+                    .setSystemFallback("sans-serif").build(),
+                complete = complete,
+            )
+        }.getOrElse { error ->
+            ModLog.e("SelectedTypeface final build failed ids=$ids w=$weight", error)
+            ResolvedTypeface(Typeface.create(Typeface.DEFAULT, weight, false), complete = false)
+        }
     }
 }
 

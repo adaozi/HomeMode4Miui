@@ -49,6 +49,17 @@ data class LauncherApp(
     val isAppStack: Boolean = false,
     /** 上游 1.2.2：克隆/分身应用与个人应用并列，只有自己的用户身份与角标。 */
     val isCloneProfile: Boolean = false,
+    /**
+     * 上游 1.3.1 契约补齐（D1）：系统归档状态（API 35+）。归档应用不进任何列表但仍可搜索。
+     * 模块暂无填充方，恒 false —— AppRepository 装载链属 D12 批次，本批只补字段与默认值。
+     */
+    val isArchived: Boolean = false,
+    /**
+     * G-8（v1.2.4 搜索英文别名）：provider 提供的英文标签，不替换显示用 label。
+     * 模块填充点 = 宿主进程 `grace/AppsLoader.kt`（decorate 前按 EnglishLabelReader 读取，
+     * 失败降级 null）；仅作 SearchNames 的附加别名参与检索（SearchIndex.searchNames）。
+     */
+    val englishLabel: String? = null,
 ) {
     val key: String = folderId?.let { "folder:$it" } ?: shortcut?.key
         ?: userSerial?.let { "profile:$it:${componentName.flattenToString()}" } ?: componentName.flattenToString()
@@ -68,7 +79,9 @@ private val sortKeys = object : LinkedHashMap<String, String>(64, 0.75f, true) {
 /** One cached key drives both the A–Z section and the order within it. */
 @Synchronized
 fun appSortKey(label: String): String = sortKeys.getOrPut(label) {
-    val normalized = Normalizer.normalize(label.trim(), Normalizer.Form.NFKC)
+    // G-8（v1.2.4 对齐）：俄语先走可读罗马化（RussianRomanization.kt），其余脚本由 ICU
+    // 转写；拉丁文本原样不动 —— 同一份 appSortKey 驱动分区与 SearchName 的 compact 匹配。
+    val normalized = romanizeRussianLabel(Normalizer.normalize(label.trim(), Normalizer.Form.NFKC))
     val romanized = when {
         normalized.all { it.code < 128 } -> normalized
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> RomanizedLabels.transform(normalized)

@@ -22,9 +22,14 @@
  */
 package com.homemode4miui.grace
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import com.galaxyrio.gracelauncher.data.AgendaAppearance
+import com.galaxyrio.gracelauncher.data.CalendarRepository
 import com.galaxyrio.gracelauncher.data.FavoritesStore
+import com.galaxyrio.gracelauncher.data.HomeLayout
 import com.galaxyrio.gracelauncher.data.ItemIcon
 import com.galaxyrio.gracelauncher.data.LauncherDatabase
 import com.galaxyrio.gracelauncher.data.LauncherFolder
@@ -34,6 +39,8 @@ import com.galaxyrio.gracelauncher.data.LauncherSettingsRepository
 import com.galaxyrio.gracelauncher.data.FolderPlacement
 import com.galaxyrio.gracelauncher.data.PopupItem
 import com.galaxyrio.gracelauncher.data.WallpaperTextMode
+import com.galaxyrio.gracelauncher.ui.ScheduleStatus
+import com.galaxyrio.gracelauncher.platform.HomeWidgetHost
 import com.galaxyrio.gracelauncher.platform.PrivateSpaceController
 import com.homemode4miui.bridge.GraceBridge
 import com.homemode4miui.bridge.GraceSettingsBridge
@@ -79,8 +86,34 @@ class GraceSettingsHostEngine(
     private val settingsRepository by lazy { database?.let { LauncherSettingsRepository(it) } }
     private val itemsRepository by lazy { database?.let { LauncherItemsRepository(it) } }
     private val favoritesStore by lazy { FavoritesStore(context) }
+    /** G-5：widgetId 回收（与 WidgetController 同款独立 host 实例，只调 deleteAppWidgetId）。 */
+    private val widgetHost: HomeWidgetHost? by lazy {
+        runCatching { HomeWidgetHost(context) }
+            .onFailure { ModLog.e("GraceSettingsHostEngine: HomeWidgetHost unavailable", it) }
+            .getOrNull()
+    }
+    /** 日历源读取上移宿主：宿主自身持有 READ_CALENDAR，模块 App 进程不声明该权限。 */
+    private val calendarRepository by lazy { runCatching { CalendarRepository(context) }.getOrNull() }
     private val preferences by lazy { LauncherPreferences(context) }
     private val privateSpace by lazy { runCatching { PrivateSpaceController.get(context) }.getOrNull() }
+
+    /**
+     * G-5：回收不再被任何弹层/首页引用的 widgetId（上游 LauncherViewModel.applyAgendaAppearance
+     * 同款 `HomeWidgetHost.deleteAppWidgetId`）。provider 收到 APPWIDGET_DELETED、host 释放 id。
+     * 全链 runCatching + ModLog（M7：宿主进程零崩溃）；单个失败不阻断其余 id。
+     */
+    private fun releaseWidgetIds(ids: List<Int>) {
+        if (ids.isEmpty()) return
+        val host = widgetHost ?: run {
+            ModLog.e("GraceSettingsHostEngine: widgetIds=$ids not deleted (host unavailable)", null)
+            return
+        }
+        ids.forEach { id ->
+            runCatching { host.deleteAppWidgetId(id) }
+                .onFailure { ModLog.e("GraceSettingsHostEngine: deleteAppWidgetId($id) failed", it) }
+        }
+        ModLog.i("GraceSettingsHostEngine: released widgetIds=$ids")
+    }
 
     /** B6.2：当前首选天气城市（宿主 Room LauncherSettings.weatherLocationId；null = 列表首位）。 */
     suspend fun currentWeatherLocationId(): String? =
@@ -192,6 +225,37 @@ class GraceSettingsHostEngine(
                         previous.filter { it.widget != null }
                 } ?: return false; true
             }
+            // G-5：日程外观 + 面板 widget 草稿原子提交（上游 LauncherSettingsRepository.saveAgendaAppearance）。
+            // 同一事务：更新 agendaAppearance（保留 lastCreateAction）→ 按选择写/删 AgendaWidgetKey →
+            // 删 AgendaWidgetDraftKey；返回值 = 不再被任何 popup / homeLayout 引用的 widgetId。
+            // 返回 true → handle 尾部 pushSnapshot + onMutated；桌面 SettingsSync 的 Room popups
+            // 观察流自动把新 widget 带进 AgendaSheet（无需额外刷新命令）。
+            GraceSettingsBridge.Cmd.SAVE_AGENDA_APPEARANCE -> {
+                val v = JSONObject(json ?: return false)
+                val appearanceJson = v.opt("agendaAppearanceJson") as? String ?: run {
+                    ModLog.e("GraceSettingsHostEngine: SAVE_AGENDA_APPEARANCE missing agendaAppearanceJson", null)
+                    return false
+                }
+                // 合法 JSON 才落库：AgendaAppearance.decode 对坏输入回落默认值，不能让它覆盖用户外观（G4）。
+                if (runCatching { JSONObject(appearanceJson) }.isFailure) {
+                    ModLog.e("GraceSettingsHostEngine: SAVE_AGENDA_APPEARANCE malformed appearanceJson", null)
+                    return false
+                }
+                val style = AgendaAppearance.decode(appearanceJson)
+                val widget = (v.opt("widgetJson") as? String)?.takeIf { it.isNotBlank() }
+                    ?.let { HomeLayout.decode(it) }?.takeIf { it.hasWidget }
+                val removed = repo.saveAgendaAppearance(style, widget)
+                releaseWidgetIds(removed)
+                true
+            }
+            // G-5：日程外观页「放弃更改」—— 删除宿主 app_popups 的 AgendaWidgetDraftKey 草稿行，
+            // 并回收草稿 widgetId（上游 LauncherViewModel.discardAgendaWidgetDraft 同构）；
+            // SAVE_POPUP 会保留既有 widget 项，故草稿清理仍必须单独一条命令。
+            GraceSettingsBridge.Cmd.DISCARD_AGENDA_WIDGET_DRAFT -> {
+                val removed = repo.discardAgendaWidgetDraft()
+                releaseWidgetIds(removed)
+                true
+            }
             GraceSettingsBridge.Cmd.TEXT_MODE -> {
                 (arg1 ?: return false).let { mode ->
                     WallpaperTextMode.entries.firstOrNull { it.name == mode }?.let { preferences.textMode(it) }
@@ -278,10 +342,34 @@ class GraceSettingsHostEngine(
                 val favoriteOrder = favoritesStore.currentOrder().orEmpty()
                 ModLog.i("host snapshot favoriteOrder=" + favoriteOrder.size
                     + " head=" + favoriteOrder.take(3).joinToString(","))
+                // 日历源与天气同模式：宿主进程直读 Calendars 表回带设置页，模块进程
+                // 不再申请 READ_CALENDAR（不再弹第二次权限框）。整段独立 runCatching：
+                // provider 不可用/权限被撤只降级本字段，不影响天气/通知等其他快照字段（G5）。
+                val (calendarSources, calendarSourcesStatus) = runCatching {
+                    if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) !=
+                        PackageManager.PERMISSION_GRANTED) {
+                        ModLog.e("GraceSettingsHostEngine: host READ_CALENDAR not granted", null)
+                        emptyList<GraceSettingsBridge.CalendarSourceWire>() to ScheduleStatus.PermissionRequired
+                    } else {
+                        val repo = calendarRepository ?: error("CalendarRepository unavailable")
+                        repo.calendars().map { c ->
+                            GraceSettingsBridge.CalendarSourceWire(
+                                id = c.id, name = c.name,
+                                accountName = c.accountName, accountType = c.accountType,
+                                color = c.color, visible = c.visible,
+                            )
+                        } to ScheduleStatus.Ready
+                    }
+                }.getOrElse { error ->
+                    ModLog.e("GraceSettingsHostEngine: calendar sources snapshot failed", error)
+                    emptyList<GraceSettingsBridge.CalendarSourceWire>() to ScheduleStatus.Error
+                }
                 GraceSettingsBridge.Snapshot(
                     ok = true,
                     settings = snapshot.settings,
                     weatherJson = weatherJson(),
+                    calendarSources = calendarSources,
+                    calendarSourcesStatus = calendarSourcesStatus,
                     hiddenAppKeys = snapshot.hiddenAppKeys,
                     folders = snapshot.folders,
                     popupsJson = popupsJson,

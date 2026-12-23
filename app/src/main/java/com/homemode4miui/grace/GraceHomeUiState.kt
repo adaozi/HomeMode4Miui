@@ -19,10 +19,33 @@ import com.galaxyrio.gracelauncher.data.ScheduleEvent
 import com.galaxyrio.gracelauncher.data.WorkProfileFolderId
 import com.galaxyrio.gracelauncher.data.media.NowPlaying
 import com.galaxyrio.gracelauncher.data.notifications.AppNotification
+import com.galaxyrio.gracelauncher.data.tasks.TasksState
 import com.galaxyrio.gracelauncher.data.weather.WeatherState
 
 /** B6.2：日程加载状态（语义对齐原版 ScheduleStatus）。 */
 enum class GraceScheduleStatus { PermissionRequired, Loading, Ready, Error }
+
+/**
+ * D8（通知跨进程，2026-12-07）：通知桥状态。契约 G4 —— 权限状态必须进 UI 状态，
+ * 用显式枚举而非 `runCatching{}.getOrDefault(false)` 静默吞掉（静默 false 与「真无权限」
+ * 不可区分，是 §1.4 三次事故的共同根因）。
+ *
+ * 权威判定源：`PermissionGate.notificationAccessReady(application)`（`PermissionGate.java:43-63`）。
+ * 宿主进程**严禁**调 `isNotificationListenerAccessGranted(模块component)` / `MediaAccess.isGranted()`
+ * —— 契约 G1。
+ */
+enum class NotificationBridgeStatus {
+    /** Settings.Secure 无模块 component → 真无权限。弹层整体不渲染。 */
+    PermissionRequired,
+    /** 权限在，尚未收到快照（首次挂载 / SNAPSHOT_REFRESH 在途）。 */
+    Connecting,
+    /** meta.conn == true → 动作可执行。 */
+    Ready,
+    /** meta.conn == false（NLS 被 MIUI unbind）→ 行保留，动作区置灰。 */
+    Stale,
+    /** 快照/回执解码失败 → 保留上一份快照 + ModLog.e，不清行。 */
+    Error,
+}
 
 data class GraceHomeUiState(
     val apps: List<LauncherApp> = emptyList(),
@@ -46,6 +69,24 @@ data class GraceHomeUiState(
     val homeMedia: NowPlaying? = null,
     /** B6.3：应用通知预览（包名 → 最新在前）。 */
     val notifications: Map<String, List<AppNotification>> = emptyMap(),
+    // ---- D8（通知跨进程，2026-12-07）落点：字段由 D1 统一加，避免 D1/D8 同改一文件 ----
+    /**
+     * D8：通知小图标（通知 key → 位图）。**不是** `AppNotification.icon` —— `Icon` 不可跨进程
+     * （契约 §1.3），必须传编码后的位图。填充方属 D8-1，本批只占位（默认空）。
+     */
+    val notificationIcons: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
+    /**
+     * D8：通知桥状态。权威判定源 `PermissionGate.notificationAccessReady(application)`
+     * （`PermissionGate.java:43-63`，读 `Settings.Secure["enabled_notification_listeners"]`
+     * 全局键 —— 契约 G1：宿主进程**严禁**调 `isNotificationListenerAccessGranted(模块component)`
+     * 或 `MediaAccess.isGranted()`）。填充方属 D8-0/D8-1。
+     *
+     * 用枚举而非 Boolean：契约 G4 要求显式状态，`Stale`（NLS 被 MIUI unbind、数据过期）与
+     * `PermissionRequired`（真无权限）语义必须可区分 —— 折叠成 Boolean 会重演
+     * 「有权限却仍要权限」事故。参照 `GraceScheduleStatus`（本文件 :25）与其适配层
+     * `toScheduleStatus()` 的同构做法。
+     */
+    val notificationBridgeStatus: NotificationBridgeStatus = NotificationBridgeStatus.PermissionRequired,
     /** B6.1/B6.3 通道可用性（模块 App 通知监听权限探测）。 */
     val hasMediaAccess: Boolean = false,
     /** B6.2：日程（宿主进程直读 CalendarProvider）。 */
@@ -53,6 +94,14 @@ data class GraceHomeUiState(
     val scheduleStatus: GraceScheduleStatus = GraceScheduleStatus.PermissionRequired,
     /** B6.2：天气（模块 App 进程读小米天气 provider 快照桥接）。 */
     val weather: WeatherState = WeatherState(),
+    /**
+     * G-1（2026-12-20）：Tasks.org 任务（模块 App 进程 TasksBridge 推 ACTION_TASKS 快照）。
+     * 状态显式枚举（G4）：Disabled/Loading/Ready/NotInstalled/PermissionRequired/UpdateRequired/Error；
+     * 解码失败保留上一份 tasks 只置 Error（G5），由 TasksConnectionNotice 显示重试。
+     */
+    val tasks: TasksState = TasksState(),
+    /** G-1：正在完成中的任务 id（勾选框置灰；结果回执/超时/快照消失后清除）。 */
+    val completingTaskIds: Set<Long> = emptySet(),
     // ---- hotfix7：隐藏应用（Room hidden_apps 表直读）----
     val hiddenAppKeys: Set<String> = emptySet(),
     // ---- folders 阶段：文件夹（Room folders 表 + popup items 成员 JSON 直读）----

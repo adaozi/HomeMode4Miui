@@ -27,6 +27,19 @@ data class AppNotification(
     val canOpen: Boolean,
     val icon: Icon? = null,
     val silent: Boolean = false,
+    /**
+     * 上游 1.3.1 契约补齐（D1）：投递它的应用名。只在行本身不显示该应用名时填充
+     * （文件夹行混合多应用 → LauncherUiState.notificationPreviewsFor 逐条回填）。
+     * 模块暂无填充方，恒为默认空串 —— 装载逻辑属通知批次，本批只补字段与默认值。
+     */
+    val sourceLabel: String = "",
+    /**
+     * D8（G-4）：跨进程图标 hash（wire 字段 `ih`，8 位十六进制；模块侧由 `icon` 像素算得）。
+     * 仅宿主解码结果携带（side-table hash，不是跨进程位图）；null = 本快照未分配图标
+     * （无大图标 / 超 8 个或 128KB 预算），宿主回落 `AppIcon`。用于 `BridgeInbox.sameNotifications`
+     * 追加比较（F10：同 key 同 rev 的「图标补发」快照必须能击穿去重）。
+     */
+    val iconHash: String? = null,
 )
 
 /** Notification presence is profile-specific and does not retain any notification content. */

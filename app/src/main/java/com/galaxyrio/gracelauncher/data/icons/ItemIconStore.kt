@@ -15,16 +15,22 @@ import android.net.Uri
 import android.os.Build
 import android.util.LruCache
 import android.util.Log
+import androidx.compose.material3.ColorScheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import com.galaxyrio.gracelauncher.data.ItemIcon
 import com.galaxyrio.gracelauncher.data.IconDesign
+import com.galaxyrio.gracelauncher.data.IconDisplaySettings
 import com.galaxyrio.gracelauncher.data.LauncherApp
 import com.galaxyrio.gracelauncher.data.PrivateSpaceFolderId
+import com.galaxyrio.gracelauncher.data.WorkProfileFolderId
+import com.galaxyrio.gracelauncher.data.RecentlyInstalledFolderId
 import com.galaxyrio.gracelauncher.data.LauncherSettings
 import com.galaxyrio.gracelauncher.data.ThemeMode
 import com.galaxyrio.gracelauncher.data.icons.isGraceButton
 import com.galaxyrio.gracelauncher.data.launcherIconColors
+import com.galaxyrio.gracelauncher.data.launcherColorScheme
 import com.galaxyrio.gracelauncher.data.launcherWallpaperSeed
 import com.materialkolor.PaletteStyle
 import kotlinx.coroutines.Dispatchers
@@ -34,11 +40,23 @@ import java.io.File
 import java.util.UUID
 
 /** Copy a bounded image into private storage; no persistent gallery/storage permission needed. */
-class ItemIconStore(private val context: Context, private val packs: IconPackRepository) {
+class ItemIconStore(context: Context, private val packs: IconPackRepository) {
+    // 上游同步 v1.2.4：编辑器用 LocalContext（Activity）构造，必须收敛到 applicationContext，
+    // 否则 LruCache 里的位图与 IconSnapshotCache 会把 Activity 泄漏在宿主进程里。
+    //
+    // P0 回归修复（2026-12-08 装机实锤）：宿主进程里跨包 Context（AppsLoader 的
+    // moduleResourceContext / 覆盖后的 LocalContext）其 applicationContext 恒为 null，
+    // 直接 .filesDir / ContextCompat.getDrawable 会 NPE。收敛意图保留，null 时回落原
+    // context —— 模块资源（R.drawable.ms_* / GraceButtonIcon）本就必须走模块 Context，
+    // 回落语义与 P10 之前一致。
+    private val context: Context = runCatching { context.applicationContext }.getOrNull() ?: context
     private val directory get() = File(context.filesDir, "item_icons")
     private val images = LruCache<String, Bitmap>(12)
     private val themePalettes = LruCache<Triple<Int, Boolean, PaletteStyle>, Pair<Int, Int>>(8)
     private val appPalettes = LruCache<Triple<Int, Boolean, PaletteStyle>, Pair<Int, Int>>(256)
+    // 上游同步 v1.2.4：MaterialColorRole 取色需要完整 ColorScheme（见 IconColor.resolve）。
+    private data class SchemeKey(val seed: Int, val dark: Boolean, val style: PaletteStyle, val amoled: Boolean)
+    private val colorSchemes = LruCache<SchemeKey, ColorScheme>(8)
 
     private fun imageBitmap(name: String, size: Int): Bitmap? = runCatching {
         val key = "$name:$size"
@@ -78,6 +96,22 @@ class ItemIconStore(private val context: Context, private val packs: IconPackRep
         return paletteColors(seed, isDark(settings), settings.paletteStyle)
     }
 
+    /**
+     * 上游同步 v1.2.4（ItemIconStore.colorScheme）：Material 角色色（IconColor.materialRole）
+     * 必须有完整 ColorScheme 才能解析；模块此前传 null → 角色色静默回落 themeColor。
+     * 种子沿用模块的 launcherWallpaperSeed（与 themeColors 同源，MIUI 上跟随壁纸）。
+     */
+    internal fun colorScheme(settings: LauncherSettings): ColorScheme {
+        val dark = isDark(settings)
+        val key = SchemeKey(launcherWallpaperSeed(context, settings.useDynamicColors, settings.themeColor),
+            dark, settings.paletteStyle, dark && settings.amoledMode)
+        return colorSchemes[key] ?: launcherColorScheme(key.seed, key.dark, key.style).let { scheme ->
+            if (key.amoled) scheme.copy(background = Color.Black, surface = Color.Black, surfaceDim = Color.Black,
+                surfaceContainerLowest = Color.Black, surfaceContainerLow = Color.Black, surfaceContainer = Color.Black)
+            else scheme
+        }.also { colorSchemes.put(key, it) }
+    }
+
     private fun paletteColors(seed: Int, dark: Boolean, style: PaletteStyle): Pair<Int, Int> {
         val key = Triple(seed, dark, style)
         return themePalettes[key] ?: launcherIconColors(seed, dark, style).also { themePalettes.put(key, it) }
@@ -105,11 +139,19 @@ class ItemIconStore(private val context: Context, private val packs: IconPackRep
             }
             if (app.folderId != null && choice.kind in setOf("system", "theme")) {
                 val colors = themeColors(settings)
-                val glyph = ContextCompat.getDrawable(context, if (app.folderId == PrivateSpaceFolderId) R.drawable.ms_lock
-                    else if (app.isAppStack) R.drawable.ms_steppers else R.drawable.ms_folder)
+                // 上游同步 v1.2.4：工作资料 / 最近安装两个内建文件夹各有专属符号
+                //（模块此前一律回落 ms_folder，与 LauncherComponents 的符号不一致）。
+                val glyph = ContextCompat.getDrawable(context, when (app.folderId) {
+                    PrivateSpaceFolderId -> R.drawable.ms_lock
+                    WorkProfileFolderId -> R.drawable.ms_work
+                    RecentlyInstalledFolderId -> R.drawable.ms_history_2
+                    else -> if (app.isAppStack) R.drawable.ms_steppers else R.drawable.ms_folder
+                })
                     ?.mutate() ?: return@withContext null
                 glyph.setTint(colors.second)
-                return@withContext iconLayers(AdaptiveIconDrawable(ColorDrawable(colors.first), InsetDrawable(glyph, 0.22f)), size, themed = true)
+                // Adaptive foreground bounds are 1.5 times the visible icon. These insets
+                // keep the symbol at 60% of the icon size, matching FolderIcon.
+                return@withContext iconLayers(AdaptiveIconDrawable(ColorDrawable(colors.first), InsetDrawable(glyph, 0.3f)), size, themed = true)
             }
             val packed = when (choice.kind) {
                 "theme" -> if (app.shortcut == null) settings.enabledIconPackPackages.firstNotNullOfOrNull {
@@ -129,7 +171,11 @@ class ItemIconStore(private val context: Context, private val packs: IconPackRep
             val drawable = if (app.shortcut == null && choice.kind in setOf("theme", "system", "pack")) systemDrawable(app) else null
             if (drawable != null) return@withContext iconLayers(drawable, size)
             val bitmap = if (choice.kind == "image") imageBitmap(choice.source, size) else null
-            (bitmap ?: (app.shortcut?.icon ?: app.icon)?.asAndroidBitmap())?.let { IconLayers(it) }
+            // 上游同步 v1.2.4：非 image 来源必须把 monochrome 层一起带上，否则设计器的
+            // themeIcons / 角色色对单色图标失效（模块此前只传 original）。
+            (bitmap ?: (app.shortcut?.icon ?: app.icon)?.asAndroidBitmap())?.let {
+                IconLayers(it, monochrome = if (bitmap == null) app.monochromeIcon?.asAndroidBitmap() else null)
+            }
         }
     }
 
@@ -148,8 +194,10 @@ class ItemIconStore(private val context: Context, private val packs: IconPackRep
         val iconStamp = if (app.shortcut != null) {
             "${System.identityHashCode(app.icon)}:${System.identityHashCode(app.monochromeIcon)}"
         } else "stable"
+        // 上游同步 v1.2.4：图标包资源随 density/nightMode/locale 变化，必须进签名 ——
+        // 模块签名只含 settings.hashCode()，切语言/换密度后仍命中旧位图。
         val renderKey = "${app.key}|${choice?.hashCode()}|${settings.hashCode()}|$iconStamp|" +
-            java.time.LocalDate.now()
+            "${IconResourceConfiguration.read(context)}|${java.time.LocalDate.now()}"
         renderedApps.get(renderKey, renderKey)?.let { return@withContext it }
         val result = safelyRender(app, app) {
             if (choice == null) return@safelyRender app
@@ -160,8 +208,9 @@ class ItemIconStore(private val context: Context, private val packs: IconPackRep
                 val theme = themeColors(settings)
                 val fromApp = if (design.background?.fromApp == true || design.foreground?.fromApp == true)
                     appColors(app.originalIconColor, settings) else null
+                // 上游同步 v1.2.4：第 8 个参数 colorScheme —— MaterialColorRole 角色色解析。
                 return@safelyRender app.copy(icon = renderDesignedIcon(original, design, colors.first, colors.second,
-                    theme.first, theme.second, fromApp).asImageBitmap(),
+                    theme.first, theme.second, fromApp, colorScheme(settings)).asImageBitmap(),
                     monochromeIcon = null, iconPackPackage = when (choice.kind) {
                         "theme" -> app.themeIconPackPackage
                         "pack" -> choice.source
@@ -206,9 +255,16 @@ class ItemIconStore(private val context: Context, private val packs: IconPackRep
         themedIcons: Boolean = true): LauncherApp {
         val defaults = IconDesign.defaults(themedIcons)
         val shared = bulk?.design?.withThemeDefaults(defaults) ?: defaults
-        val choice = (special ?: ItemIcon.Theme).let {
-            it.copy(design = (it.design?.withThemeDefaults(shared) ?: shared).copy(iconSize = shared.iconSize))
+        // 上游同步 v1.2.1/v1.2.4（ItemIconStore.applyDesign）：全局未勾选"同时套用到快捷方式"
+        // 且该快捷方式没有自己的设计 → 完全跳过（既不渲染也不进缓存）。
+        if (app.shortcut != null && !shared.applyToShortcuts && special == null) {
+            return app.copy(iconDisplay = IconDisplaySettings())
         }
+        val resolved = (special ?: ItemIcon.Theme).resolveItemIcon(shared, settings.iconDisplay,
+            isShortcut = app.shortcut != null)
+        // This is an inheritance policy, not artwork. Toggling it must not invalidate
+        // identical rendered icons for ordinary apps and folders.
+        val choice = resolved.copy(design = resolved.design?.copy(applyToShortcuts = false))
         return apply(app, choice, settings)
     }
 
@@ -225,5 +281,15 @@ class ItemIconStore(private val context: Context, private val packs: IconPackRep
     private fun imageFile(name: String): File {
         require(name.matches(Regex("[a-fA-F0-9-]{36}\\.png")))
         return File(directory, name)
+    }
+
+    companion object {
+        @Volatile private var instance: ItemIconStore? = null
+        // P0 回归修复：不可再传 context.applicationContext —— 跨包 Context 上它为 null，
+        // 传给非空形参会直接抛 NPE；收敛统一交给构造函数（优先 applicationContext，null 回落）。
+        fun get(context: Context, packs: IconPackRepository = IconPackRepository.get(context)): ItemIconStore =
+            instance ?: synchronized(this) {
+                instance ?: ItemIconStore(context, packs).also { instance = it }
+            }
     }
 }

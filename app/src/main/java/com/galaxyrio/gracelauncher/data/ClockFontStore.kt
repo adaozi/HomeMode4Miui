@@ -32,7 +32,9 @@ class ClockFontStore(context: Context) {
      *  桥推送探测失败自动换此备用目录），读取端双目录兜底。 */
     private val altDirectory get() = File(context.filesDir, "clock_fonts_h")
     private fun resolveFile(id: String): File? {
-        candidates().map { File(it, id) }.firstOrNull { it.isFile }?.let { return it }
+        // v2.9.190：必须选【可读】候选 —— 仅 isFile 会选中可 stat 但无权打开的文件（模块私有
+        // 目录 / SELinux），构建失败后不回退宿主副本/拉取，导入字体被整条链丢弃。
+        candidates().map { File(it, id) }.firstOrNull { it.isFile && it.canRead() }?.let { return it }
         // appfont-bridge（v2.9.67）：宿主进程缺文件 → 从模块 FontBridgeProvider 按需拉取
         // （零 root，普通 binder 不受 MIUI 广播抑制），落宿主自己目录常驻。
         return com.homemode4miui.bridge.FontBridgePull.pull(context, id)

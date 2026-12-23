@@ -11,9 +11,9 @@ import androidx.compose.ui.unit.dp
 import com.homemode4miui.R
 
 enum class LauncherSymbol {
-    Star, Info, Hourglass, Category, Delete, Chevron, Settings, Launch, Outbound, Android,
+    Star, Info, Hourglass, Category, Delete, Chevron, Settings, Language, Launch, Outbound, Android,
     Plus, Edit, Apps, Check, Palette, Home, Search, Folder, Clock, Calendar, Weather, Move, Resize, DesignServices, Lock, Work, Encrypted, History2,
-    Music, Widgets, Notifications, VisibilityOff, Gesture, Vibration, Steppers
+    Music, Widgets, Notifications, VisibilityOff, Gesture, Vibration, Steppers, SplitscreenLandscape, Cloud
 }
 
 /** Official Material Symbols Outlined: optical size 24, weight 400, grade 0, fill 0. */
@@ -33,6 +33,7 @@ fun LauncherIcon(
                 LauncherSymbol.Delete -> R.drawable.ms_delete
                 LauncherSymbol.Chevron -> R.drawable.ms_expand_more
                 LauncherSymbol.Settings -> R.drawable.ms_settings
+                LauncherSymbol.Language -> R.drawable.ms_language
                 LauncherSymbol.Launch -> R.drawable.ms_open_in_new
                 LauncherSymbol.Outbound -> R.drawable.ms_outbound
                 LauncherSymbol.Android -> R.drawable.ms_android
@@ -60,6 +61,8 @@ fun LauncherIcon(
                 LauncherSymbol.VisibilityOff -> R.drawable.ms_visibility_off
                 LauncherSymbol.Gesture -> R.drawable.ms_gesture
                 LauncherSymbol.Vibration -> R.drawable.ms_vibration
+                LauncherSymbol.SplitscreenLandscape -> R.drawable.ms_splitscreen_landscape
+                LauncherSymbol.Cloud -> R.drawable.ms_cloud
                 LauncherSymbol.Steppers -> R.drawable.ms_steppers
             },
         ),

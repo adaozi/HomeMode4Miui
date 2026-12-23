@@ -60,11 +60,25 @@ data class ClockFaceStyle(
     val fontShadow: Int = 0,
     val showLeadingZero: Boolean = true,
     val showSeconds: Boolean = false,
-    val equalWidthDigits: Boolean = false,
-    val centerDigits: Boolean = false,
+    val horizontalEqualWidthDigits: Boolean = false,
+    val horizontalCenterDigits: Boolean = false,
+    val verticalEqualWidthDigits: Boolean = true,
+    val verticalCenterDigits: Boolean = true,
     val useLatinLetters: Boolean = false,
+    val minuteScale: Int = 100,
+    val secondScale: Int = 100,
+    val shadow: FontShadowOverride = FontShadowOverride.fromLegacy(fontShadow),
 ) {
     fun maxWeight(layout: ClockLayout) = if (layout.presetFont == null && fontId == null) 700 else 900
+
+    fun equalWidthDigits(stacked: Boolean): Boolean = if (stacked) verticalEqualWidthDigits else horizontalEqualWidthDigits
+    fun centerDigits(stacked: Boolean): Boolean = if (stacked) verticalCenterDigits else horizontalCenterDigits
+
+    fun withEqualWidthDigits(stacked: Boolean, enabled: Boolean): ClockFaceStyle =
+        if (stacked) copy(verticalEqualWidthDigits = enabled) else copy(horizontalEqualWidthDigits = enabled)
+
+    fun withCenterDigits(stacked: Boolean, enabled: Boolean): ClockFaceStyle =
+        if (stacked) copy(verticalCenterDigits = enabled) else copy(horizontalCenterDigits = enabled)
 
     fun normalized(layout: ClockLayout = ClockLayout.SingleLine) = copy(
         fontId = fontId.takeIf { layout.allowsCustomFont },
@@ -73,6 +87,9 @@ data class ClockFaceStyle(
         letterSpacing = letterSpacing.coerceIn(-16, 16),
         hourMinuteSpacing = hourMinuteSpacing.coerceIn(-16, 64),
         fontShadow = fontShadow.coerceIn(0, 24),
+        minuteScale = minuteScale.coerceIn(20, 150),
+        secondScale = secondScale.coerceIn(20, 150),
+        shadow = shadow.normalized(),
     )
 }
 
@@ -156,13 +173,18 @@ data class ClockStyle(
             put("letterSpacing", safe.letterSpacing)
             put("hourMinuteSpacing", safe.hourMinuteSpacing)
             put("fontShadow", safe.fontShadow)
+            put("shadow", safe.shadow.json())
             put("showColon", safe.showColon)
             put("separateDigits", safe.separateDigits)
             put("showLeadingZero", safe.showLeadingZero)
             put("showSeconds", safe.showSeconds)
-            put("equalWidthDigits", safe.equalWidthDigits)
-            put("centerDigits", safe.centerDigits)
+            put("horizontalEqualWidthDigits", safe.horizontalEqualWidthDigits)
+            put("horizontalCenterDigits", safe.horizontalCenterDigits)
+            put("verticalEqualWidthDigits", safe.verticalEqualWidthDigits)
+            put("verticalCenterDigits", safe.verticalCenterDigits)
             put("useLatinLetters", safe.useLatinLetters)
+            put("minuteScale", safe.minuteScale)
+            put("secondScale", safe.secondScale)
         }
         // Preserve the original keys so existing clocks keep their saved appearance.
         put("singleLine", encodeFace(singleLine, ClockLayout.SingleLine))
@@ -196,13 +218,21 @@ data class ClockStyle(
                     letterSpacing = data.optInt("letterSpacing", defaults.letterSpacing),
                     hourMinuteSpacing = data.optInt("hourMinuteSpacing", defaults.hourMinuteSpacing),
                     fontShadow = data.optInt("fontShadow", defaults.fontShadow),
+                    shadow = FontShadowOverride.decode(data.optJSONObject("shadow"), data.optInt("fontShadow", defaults.fontShadow)),
                     showColon = data.optBoolean("showColon", defaults.showColon),
                     separateDigits = data.optBoolean("separateDigits", defaults.separateDigits),
                     showLeadingZero = data.optBoolean("showLeadingZero", defaults.showLeadingZero),
                     showSeconds = data.optBoolean("showSeconds", defaults.showSeconds),
-                    equalWidthDigits = data.optBoolean("equalWidthDigits", defaults.equalWidthDigits),
-                    centerDigits = data.optBoolean("centerDigits", defaults.centerDigits),
+                    horizontalEqualWidthDigits = data.optBoolean("horizontalEqualWidthDigits", defaults.horizontalEqualWidthDigits),
+                    horizontalCenterDigits = data.optBoolean("horizontalCenterDigits", defaults.horizontalCenterDigits),
+                    // Shared settings from older versions belong to the vertical layout.
+                    verticalEqualWidthDigits = data.optBoolean("verticalEqualWidthDigits",
+                        data.optBoolean("equalWidthDigits", defaults.verticalEqualWidthDigits)),
+                    verticalCenterDigits = data.optBoolean("verticalCenterDigits",
+                        data.optBoolean("centerDigits", defaults.verticalCenterDigits)),
                     useLatinLetters = data.optBoolean("useLatinLetters", defaults.useLatinLetters),
+                    minuteScale = data.optInt("minuteScale", defaults.minuteScale),
+                    secondScale = data.optInt("secondScale", defaults.secondScale),
                 ).normalized(layout)
             }
             val presets = json.optJSONObject("presets")

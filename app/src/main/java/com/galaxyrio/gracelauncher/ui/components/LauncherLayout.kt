@@ -7,8 +7,11 @@ package com.galaxyrio.gracelauncher.ui.components
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +31,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.galaxyrio.gracelauncher.data.ListAppearance
+import com.galaxyrio.gracelauncher.data.ListTextAppearance
 import com.galaxyrio.gracelauncher.ui.theme.LocalLauncherAppearance
 import com.galaxyrio.gracelauncher.ui.theme.rememberAppFontFamily
 
@@ -37,14 +41,25 @@ internal val LocalListAppearance = staticCompositionLocalOf { ListAppearance() }
 internal val ListAppearance.startPadding: Dp get() = (sidePadding - 8).coerceAtLeast(0).dp
 internal val ListAppearance.endPadding: Dp get() = (sidePadding + 12).dp
 
+// 上游 v1.3.1 新增（模块侧 startPadding/endPadding 仍被 AppDrawerScreen/HomeScreen/ClockStyleSettings/
+// ListAppearanceSettings 消费，故两套并存；待 D12 列表层切换后移除模块侧）。
+// Rows add their own content inset. Keep the shared/home column centered on the screen.
+internal val ListAppearance.horizontalPadding: Dp
+    get() = (sidePadding.dp - LauncherLayout.ContentInset).coerceAtLeast(0.dp)
+// Only the app list reserves extra space for the alphabet rail, at logical End in RTL too.
+internal val ListAppearance.appListEndPadding: Dp get() = horizontalPadding + 20.dp
+
 @Composable
-internal fun listLabelStyle(onWallpaper: Boolean = true): TextStyle {
-    val list = LocalListAppearance.current
+internal fun listLabelStyle(
+    onWallpaper: Boolean = true,
+    // 上游 1.3.1（G-9）：分区标题/通知元信息共用同一文字样式入口（默认 = 应用名 text，行为不变）
+    text: ListTextAppearance = LocalListAppearance.current.appNameText,
+): TextStyle {
     val wallpaper = LocalLauncherAppearance.current
-    val color = list.fontColor?.resolve(MaterialTheme.colorScheme.primary.toArgb())?.let(::Color)
+    val color = text.color?.resolve(MaterialTheme.colorScheme.primary.toArgb())?.let(::Color)
         ?: if (onWallpaper) wallpaper.text else MaterialTheme.colorScheme.onSurface
-    return MaterialTheme.typography.bodyLarge.copy(fontFamily = rememberAppFontFamily(list.fontId),
-        fontSize = list.fontSize.sp, lineHeight = (list.fontSize * 1.5f).sp, fontWeight = FontWeight.Normal,
+    return MaterialTheme.typography.bodyLarge.copy(fontFamily = rememberAppFontFamily(text.fontId),
+        fontSize = text.size.sp, lineHeight = (text.size * 1.5f).sp, fontWeight = FontWeight.Normal,
         color = color, letterSpacing = 0.2.sp, shadow = if (onWallpaper) wallpaper.textShadow else null)
 }
 
@@ -58,7 +73,17 @@ internal object LauncherLayout {
     val RowShape = RoundedCornerShape(18.dp)
     // Roughly two status bars tall; keep the fade independent of inset variations.
     val TopFadeHeight = 56.dp
+    // Pop-up rows and hosted widgets share the same icon-leading edge.
+    val PopupOuterInset = 6.dp
+    val PopupContentInset = 12.dp
+    val PopupIconInset = PopupOuterInset + PopupContentInset
+    val AgendaContentInset = 30.dp
 }
+
+/** The retained desktop keeps its scroll geometry while an overlay owns the keyboard. */
+@Composable
+internal fun desktopBottomInset(): Dp =
+    WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues().calculateBottomPadding()
 
 /** Reserve one stable top safe area, whether the status bar is currently shown or not. */
 @Composable

@@ -90,6 +90,14 @@ class GraceHomeView(launcher: Activity) :
          * Launcher.onResume 的 attach）零 binder 开销。
          */
         @Volatile private var sHostVersionCode: Int = -1
+
+        /**
+         * fuse-stamp-2：熔断清零键必须取【模块包】com.homemode4miui 的 versionCode +
+         * lastUpdateTime —— 装新模块 APK 必变，才能触发 ModePrefs 清零分支。
+         * 此前误取宿主包名（launcher.packageName），宿主这两个值装模块 APK 永不变化，
+         * 熔断一旦置位永久无法自愈（装机实锤 2026-12-08）。
+         */
+        private const val MODULE_PACKAGE = "com.homemode4miui"
     }
 
     init {
@@ -126,6 +134,8 @@ class GraceHomeView(launcher: Activity) :
                 // 走本复用分支。MIUI 的 accept 链路不一定触发旁听 hook，这里按公开
                 // FLAG_MATCH_PINNED 拉一次（幂等），保证快捷方式立刻出现在应用列表。
                 homeViewModel?.syncPinnedShortcuts()
+                // screen-rotation：复用路径补对齐一次宿主 orientation（MIUI 可能自复位），幂等
+                homeViewModel?.applyScreenRotation(launcher)
             } catch (t: Throwable) {
                 ModLog.e("GraceHomeView re-attach sync failed", t)
             }
@@ -134,17 +144,33 @@ class GraceHomeView(launcher: Activity) :
         contentInstalled = true
         heartbeatReceived = false
 
-        // ---- 持久化熔断检查（版本/安装时间变更自动清零；连崩超阈值永久降级）----
+        // ---- 持久化熔断检查（模块包版本/安装时间变更自动清零；连崩超阈值永久降级）----
         // hotfix（fuse-stamp）：清零键升级为 versionCode + lastUpdateTime 双键 ——
-        // 本块仅在首次装内容时执行（复用路径提前 return），多一次 getPackageInfo
+        // hotfix（fuse-stamp-2）：双键的取值包修正为【模块包】。旧实现取
+        // launcher.packageName（宿主 com.miui.home），宿主 versionCode 与
+        // lastUpdateTime 装模块 APK 永不变化 → 清零分支永不命中 → KEY_GRACE_DEAD
+        // 一旦置位永久无法自愈（真机日志实锤 failures=3 恒定不归零）。
+        // 本块仅在首次装内容时执行（复用路径提前 return），两次 getPackageInfo
         // binder 查询无性能顾虑。
-        val (versionCode, installStamp) = runCatching {
+        // 宿主包查询保留：sHostVersionCode 的宿主语义不变（见 companion 注释）。
+        val hostStamp = runCatching {
             val info = launcher.packageManager.getPackageInfo(launcher.packageName, 0)
             @Suppress("DEPRECATION")
             val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode.toInt() else info.versionCode
             sHostVersionCode = code
             code to info.lastUpdateTime
         }.getOrDefault(0 to 0L)
+        val (versionCode, installStamp) = runCatching {
+            val info = launcher.packageManager.getPackageInfo(MODULE_PACKAGE, 0)
+            @Suppress("DEPRECATION")
+            val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode.toInt() else info.versionCode
+            code to info.lastUpdateTime
+        }.getOrElse { t ->
+            // 查模块包信息失败（极罕见）：回落宿主原值，绝不让清零逻辑本身抛异常
+            // （契约 M7 宿主零崩溃）。宿主值恒定 → 不会误触发清零，熔断保持。
+            ModLog.e("GraceHomeView module package info failed -> fallback host stamp (fuse kept)", t)
+            hostStamp
+        }
         val failures = ModePrefs.onGraceComposeMountAttempt(launcher, versionCode, installStamp)
         if (ModePrefs.isGraceComposeDead(launcher) || failures > ModePrefs.GRACE_MAX_FAILURES) {
             ModLog.e("GraceHomeView degrade: compose mount failures=$failures"
@@ -163,6 +189,8 @@ class GraceHomeView(launcher: Activity) :
             // 手动构造并以参数传入 Composable；shutdown 在 onHomeDetached 显式调用。
             val viewModel = GraceHomeViewModel(launcher.applicationContext as android.app.Application)
             homeViewModel = viewModel
+            // screen-rotation：设置流 → 宿主 Activity.requestedOrientation（VM 内部全 catch，M7）
+            viewModel.bindScreenRotation(launcher)
 
             val view = FullBleedComposeView(ModuleResourceBridge.wrap(launcher)).apply {
                 // 根因修复：自托管 Recomposer。绝不触发 windowRecomposer()

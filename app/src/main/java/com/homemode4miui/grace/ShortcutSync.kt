@@ -21,8 +21,11 @@
 package com.homemode4miui.grace
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
 import android.net.Uri
@@ -30,6 +33,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.content.ContextCompat
 import com.galaxyrio.gracelauncher.data.LauncherApp
 import com.galaxyrio.gracelauncher.data.LauncherDatabase
 import com.galaxyrio.gracelauncher.data.LauncherShortcut
@@ -40,6 +44,7 @@ import com.galaxyrio.gracelauncher.data.ShortcutResult
 import com.galaxyrio.gracelauncher.data.ShortcutStatus
 import com.homemode4miui.bridge.GraceBridge
 import com.homemode4miui.bridge.GraceSettingsBridge
+import com.homemode4miui.hook.GracePinItemHook
 import com.homemode4miui.util.ModLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,9 +63,16 @@ internal class ShortcutSync(
     private val decorate: suspend (List<LauncherApp>) -> List<LauncherApp>,
     /** 快捷方式被移除后清理收藏顺序里的脏 key（收藏属 Settings 域）。 */
     private val onFavoriteKeyOrphaned: (String) -> Unit,
+    /**
+     * G-13：pin 钩子（宿主进程）落库 + 写 FavoritesStore 后发同进程自广播，
+     * 本回调让 Settings 域刷新收藏序（首页收藏区即时出现 pin 的快捷方式）。
+     */
+    private val onPinnedShortcutSaved: () -> Unit = {},
 ) {
     /** hotfix folders2：已保存快捷方式流（saved_shortcuts 表）。 */
     private var savedShortcutsJob: Job? = null
+    /** G-13：pin 钩子落库后的同进程自广播接收器（随 VM 挂载期存活）。 */
+    private var pinSavedReceiver: BroadcastReceiver? = null
     private var launcherAppsRef: LauncherApps? = null
     /** onShortcutsChanged 常成批到达（一次 pin 多条回调）→ 600ms 合并。 */
     private var lastShortcutSyncAt = 0L
@@ -135,6 +147,36 @@ internal class ShortcutSync(
             launcher?.registerCallback(launcherCallbackForBinding())
             launcherAppsRef = launcher
         }.onFailure { ModLog.e("ShortcutSync register LauncherApps.callback failed", it) }
+        registerPinSavedReceiver()
+    }
+
+    /**
+     * G-13：pin 钩子落库通知（同进程自广播，NOT_EXPORTED 仅收同 UID 广播）。
+     * 收到后：① 刷新收藏序（钩子已写入 FavoritesStore）；② force 对账（解码快捷方式
+     * 图标并重建展示项；DB 行已由 saved_shortcuts 流跟随先带出）。全链 runCatching（M7）。
+     */
+    private fun registerPinSavedReceiver() {
+        try {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent?.action != GracePinItemHook.ACTION_PIN_SAVED) return
+                    try {
+                        val key = intent.getStringExtra(GracePinItemHook.EXTRA_PIN_KEY).orEmpty()
+                        ModLog.i("ShortcutSync pin saved: key=$key")
+                        runCatching { onPinnedShortcutSaved() }
+                            .onFailure { ModLog.e("ShortcutSync onPinnedShortcutSaved failed", it) }
+                        syncPinned(force = true)
+                    } catch (t: Throwable) {
+                        ModLog.e("ShortcutSync pin receiver failed", t)
+                    }
+                }
+            }
+            ContextCompat.registerReceiver(application, receiver,
+                IntentFilter(GracePinItemHook.ACTION_PIN_SAVED), ContextCompat.RECEIVER_NOT_EXPORTED)
+            pinSavedReceiver = receiver
+        } catch (t: Throwable) {
+            ModLog.e("ShortcutSync register pin receiver failed", t)
+        }
     }
 
     /** 供 register/unregister 使用同一个实例（避免匿名对象每次新建导致解绑失败）。 */
@@ -430,6 +472,11 @@ internal class ShortcutSync(
     fun dispose() {
         savedShortcutsJob?.cancel()
         savedShortcutsJob = null
+        pinSavedReceiver?.let { receiver ->
+            runCatching { application.unregisterReceiver(receiver) }
+                .onFailure { ModLog.e("ShortcutSync unregister pin receiver failed", it) }
+        }
+        pinSavedReceiver = null
         runCatching { launcherAppsRef?.unregisterCallback(launcherAppsCallback) }
             .onFailure { ModLog.e("ShortcutSync unregister LauncherApps.callback failed", it) }
         launcherAppsRef = null

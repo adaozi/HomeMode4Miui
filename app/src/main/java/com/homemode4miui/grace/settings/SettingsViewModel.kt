@@ -27,8 +27,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.galaxyrio.gracelauncher.data.AgendaAppearance
+import com.galaxyrio.gracelauncher.data.AgendaWidgetDraftKey
+import com.galaxyrio.gracelauncher.data.AgendaWidgetKey
 import com.galaxyrio.gracelauncher.data.AppRepository
+import com.galaxyrio.gracelauncher.data.CalendarSource
 import com.galaxyrio.gracelauncher.data.ClockStyle
+import com.galaxyrio.gracelauncher.data.HomeLayout
 import com.galaxyrio.gracelauncher.data.ItemIcon
 import com.galaxyrio.gracelauncher.data.LauncherApp
 import com.galaxyrio.gracelauncher.data.LauncherFolder
@@ -43,6 +48,11 @@ import com.galaxyrio.gracelauncher.data.ShortcutStatus
 import com.galaxyrio.gracelauncher.data.WallpaperTextMode
 import com.galaxyrio.gracelauncher.data.icons.IconPackRepository
 import com.galaxyrio.gracelauncher.data.media.MediaCommand
+import com.galaxyrio.gracelauncher.data.tasks.TaskCompletionResult
+import com.galaxyrio.gracelauncher.data.tasks.TaskItem
+import com.galaxyrio.gracelauncher.data.tasks.TasksRepository
+import com.galaxyrio.gracelauncher.data.tasks.TasksState
+import com.galaxyrio.gracelauncher.data.tasks.TasksStatus
 import com.galaxyrio.gracelauncher.data.weather.MiuiWeatherRepository
 import com.galaxyrio.gracelauncher.platform.PrivateSpaceController
 import com.galaxyrio.gracelauncher.platform.PrivateSpaceState
@@ -53,6 +63,7 @@ import com.homemode4miui.bridge.GraceSettingsBridge
 import com.homemode4miui.bridge.GraceSettingsSnapshotStore
 import com.homemode4miui.util.ModLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,6 +83,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val iconPacksRepository = IconPackRepository(application)
     private val shortcutRepository = ShortcutRepository(application)
     private val settingsWriteMutex = Mutex()
+    /** 日历「立即刷新」反馈计时（宿主 observer 800ms 防抖 + 查询，留出余量）。 */
+    private var agendaRefreshJob: Job? = null
+
+    /**
+     * 日历源读取已上移宿主进程（com.miui.home 自身持有 READ_CALENDAR 且在
+     * CalendarProvider 白名单内）——与天气同模式，设置页只读快照回带，
+     * 模块 App 进程不再声明 READ_CALENDAR，也不会弹第二次权限框。
+     * Tasks.org 自定义权限仍由模块进程持有，保持直读。
+     */
+    private val tasksRepository = TasksRepository(application)
+    private var tasksLoadJob: Job? = null
 
     /**
      * 宿主快照回带的应用清单（GraceSettingsBridge.Snapshot.appCatalog）。
@@ -105,18 +127,33 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             delay(4_000)
             if (GraceSettingsSnapshotStore.snapshot.value == null) {
                 ModLog.i("SettingsViewModel: snapshot timeout, settings read-only")
-                _uiState.update { it.copy(isLoadingSettings = false, settingsLoadFailed = true) }
+                // G4/G5：宿主不可达 ≠ 日历权限缺失，显式 Error 而非 PermissionRequired
+                _uiState.update {
+                    it.copy(isLoadingSettings = false, settingsLoadFailed = true,
+                        calendarSourcesStatus = ScheduleStatus.Error)
+                }
             }
         }
         viewModelScope.launch {
             GraceSettingsSnapshotStore.snapshot.collect { snapshot ->
                 if (snapshot == null) return@collect
+                // 保存后回读校验（C 方案）：先缓存权威行的 encodeRow，供超时兜底打日志，
+                // 再走 applySnapshot，最后比对「待校验表」里的字段是否等于刚写的值。
+                lastSnapshotRow = runCatching { GraceSettingsBridge.encodeRow(snapshot.settings) }.getOrNull()
+                lastSnapshotPopups = snapshot.popupsJson
                 applySnapshot(snapshot)
+                verifyAgainstSnapshot(snapshot)
             }
         }
         refreshApps()
         refreshIconPacks()
         refreshWeather()
+        // 日历页「立即刷新」恒灰修复：默认 ScheduleStatus.PermissionRequired 不代表真实权限。
+        updateCalendarCapabilityStatus()
+        // G7：日历源页 / Tasks.org 页首帧即按真实权限与 provider 状态填充，
+        // 不再停在 LauncherUiState 的 Loading 默认空页（契约 G4/G5）。
+        refreshCalendarSources()
+        refreshTasks()
     }
 
     override fun onCleared() {
@@ -126,6 +163,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshApps() {
+        // G7：SettingsActivity.onResume 调本函数 —— 用户从宿主权限页返回时同步重拉
+        // 日历源 / Tasks.org 状态，避免「已授权但设置页仍显示连接引导」。
+        refreshCalendarSources()
+        refreshTasks()
+        loadAppsFromSnapshotCatalog()
+    }
+
+    /**
+     * applySnapshot 内部的应用列表重算：只刷新本地装饰链，不再请求桥快照 ——
+     * 否则 applySnapshot → refreshApps → REQUEST_SNAPSHOT → 新快照自激循环。
+     */
+    private fun loadAppsFromSnapshotCatalog() {
         viewModelScope.launch {
             runCatching {
                 val local = appRepository.loadApps(_uiState.value.settings.enabledIconPackPackages)
@@ -171,6 +220,186 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
+     * 日历设置页「立即刷新」（契约 G4/G5/G7）。
+     *
+     * 权限状态：模块进程用 PackageManager.checkPermission(READ_CALENDAR, 包名) 读宿主的
+     * 授权态 —— 公开 API，不受 G1 的 NotificationListener 守卫影响；据此如实填
+     * scheduleStatus，而不是沿用 LauncherUiState 的 PermissionRequired 默认值（恒灰根因）。
+     *
+     * 刷新触发：不需要新增桥命令。宿主 AgendaFeed.ensureObserver() 监听
+     * CalendarContract.CONTENT_URI 及其 descendants，onChange → scheduleRefresh（800ms
+     * 防抖）→ refresh() 在宿主进程重读 provider。故模块侧 notifyChange 同一 authority
+     * 即可让宿主真正重载日历数据（syncToNetwork=false，避免触发账户同步）。
+     * 全程 runCatching（M7）；notify 失败如实置 Error，不静默。
+     */
+    private fun refreshAgendaFromSettings() {
+        if (!calendarCapabilityGranted()) {
+            _uiState.update { it.copy(scheduleStatus = ScheduleStatus.PermissionRequired) }
+            return
+        }
+        val notified = runCatching {
+            getApplication<Application>().contentResolver.notifyChange(
+                android.provider.CalendarContract.CONTENT_URI, null, false)
+        }.onFailure { ModLog.e("SettingsViewModel: agenda notifyChange failed", it) }.isSuccess
+        if (!notified) {
+            _uiState.update { it.copy(scheduleStatus = ScheduleStatus.Error) }
+            return
+        }
+        agendaRefreshJob?.cancel()
+        _uiState.update { it.copy(scheduleStatus = ScheduleStatus.Loading) }
+        agendaRefreshJob = viewModelScope.launch {
+            delay(AGENDA_REFRESH_FEEDBACK_MS)
+            updateCalendarCapabilityStatus()
+        }
+    }
+
+    /** G1 例外说明：checkPermission(权限, 包名) 可查任意包授权态，无 NotificationListener 守卫。 */
+    private fun calendarCapabilityGranted(): Boolean = runCatching {
+        getApplication<Application>().packageManager.checkPermission(
+            android.Manifest.permission.READ_CALENDAR,
+            com.homemode4miui.bridge.GraceBridge.PACKAGE_HOST,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }.onFailure { ModLog.e("SettingsViewModel: calendar permission probe failed", it) }
+        .getOrDefault(false)
+
+    /** 权限/开关变化后同步按钮能力位；G4：不用异常兜底猜权限。 */
+    private fun updateCalendarCapabilityStatus() {
+        val status = when {
+            !_uiState.value.settings.calendarAgenda -> ScheduleStatus.Ready
+            calendarCapabilityGranted() -> ScheduleStatus.Ready
+            else -> ScheduleStatus.PermissionRequired
+        }
+        _uiState.update { it.copy(scheduleStatus = status) }
+    }
+
+    // ================= G7：日历源（宿主桥回推）/ Tasks.org 权限与 provider 读取（模块进程）=================
+
+    /**
+     * 「选择日历」页的数据填充（契约 G4：显式 ScheduleStatus，禁止静默空列表）。
+     * 日历源已随天气模式上移宿主进程：本进程只发 REQUEST_SNAPSHOT，宿主直读
+     * Calendars 表后回带 calendarSources + calendarSourcesStatus（applySnapshot 解开）。
+     * 权限判定只在宿主进程做（宿主自身包名），模块不再探测/申请 READ_CALENDAR。
+     */
+    private fun refreshCalendarSources() {
+        _uiState.update { it.copy(calendarSourcesStatus = ScheduleStatus.Loading) }
+        send(GraceSettingsBridge.Cmd.REQUEST_SNAPSHOT)
+    }
+
+    /**
+     * 授权引导（G7 ②）。READ_CALENDAR 只归宿主 com.miui.home —— 桌面日程 AgendaFeed
+     * 与设置页「选择日历」共用这一份授权态；模块无权替宿主弹框，只能跳宿主的
+     * 「应用详情 → 权限」让用户手动授予。
+     * SettingsActivity 为 singleTop，用户返回后 CalendarSourcesSettings 的 RESUMED effect 会重拉。
+     */
+    private fun requestCalendarAccess() {
+        if (calendarCapabilityGranted()) return // 已授权：不跳无意义的权限页
+        val context = getApplication<Application>()
+        val target = com.homemode4miui.bridge.GraceBridge.PACKAGE_HOST
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$target")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!runCatching { context.startActivity(intent) }
+                .onFailure { ModLog.e("SettingsViewModel: requestCalendarAccess failed", it) }.isSuccess) {
+            showToast(com.homemode4miui.R.string.grace_action_unavailable)
+        }
+    }
+
+    /** Tasks.org provider 读取镜像上游 requestTasksRead 的显式状态链（G4）。 */
+    private fun refreshTasks() {
+        val state = _uiState.value
+        if (state.isLoadingSettings || state.settingsLoadFailed) return
+        val preferences = state.settings.calendar.tasksOrg
+        if (!preferences.enabled) {
+            if (state.tasks.status != TasksStatus.Disabled) {
+                _uiState.update { it.copy(tasks = TasksState(status = TasksStatus.Disabled)) }
+            }
+            return
+        }
+        if (tasksLoadJob?.isActive == true) return
+        tasksLoadJob = viewModelScope.launch {
+            _uiState.update { it.copy(tasks = it.tasks.copy(status = TasksStatus.Loading)) }
+            val snapshot = runCatching { tasksRepository.refresh(preferences.selectedListIds) }
+                .onFailure { ModLog.e("SettingsViewModel: tasks refresh failed", it) }.getOrNull()
+            _uiState.update { it.copy(tasks = snapshot?.state ?: TasksState(TasksStatus.Error)) }
+        }
+    }
+
+    /**
+     * Tasks.org 自定义权限（org.tasks.permission.READ_TASKS / WRITE_TASKS）无系统设置页入口，
+     * 且 SettingsViewModel 非 Activity 无法起 requestPermissions launcher —— 按上游
+     * openTasksAccessSettings 同一路径跳【模块自身】应用详情页（用户在该页授予权限）。
+     * 未安装 Tasks.org 时先给明确提示（G5，不制造死链）。
+     */
+    private fun requestTasksAccess() {
+        val context = getApplication<Application>()
+        val installed = runCatching { context.packageManager.getApplicationInfo(TasksRepository.Package, 0) }.isSuccess
+        if (!installed) {
+            showToast(com.homemode4miui.R.string.grace_action_unavailable)
+            return
+        }
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!runCatching { context.startActivity(intent) }
+                .onFailure { ModLog.e("SettingsViewModel: requestTasksAccess failed", it) }.isSuccess) {
+            showToast(com.homemode4miui.R.string.grace_action_unavailable)
+        }
+    }
+
+    /** 打开单条任务：上游 1.3.1 LauncherScreen.openTask 逐字语义 + 未装降级。 */
+    private fun openTask(task: TaskItem) {
+        val context = getApplication<Application>()
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(TasksRepository.taskUri(task.id), "vnd.android.cursor.item/vnd.org.tasks.task")
+            .setPackage(TasksRepository.Package)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!runCatching { context.startActivity(intent) }
+                .onFailure { ModLog.e("SettingsViewModel: openTask failed", it) }.isSuccess) {
+            openTasksApp(newTask = false) // 内部已含 launch intent / 官网 / Toast 三级降级
+        }
+    }
+
+    /** 完成任务：provider 写操作在模块进程完成（WRITE_TASKS），失败显式文案不静默。 */
+    private fun completeTask(task: TaskItem) {
+        if (task.id in _uiState.value.completingTaskIds) return
+        val context = getApplication<Application>()
+        if (task.isReadOnly) {
+            showToast(com.homemode4miui.R.string.tasks_read_only)
+            return
+        }
+        if (runCatching { context.checkSelfPermission(TasksRepository.WritePermission) }
+                .getOrDefault(android.content.pm.PackageManager.PERMISSION_DENIED) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            showToast(com.homemode4miui.R.string.tasks_write_permission_required)
+            requestTasksAccess()
+            return
+        }
+        _uiState.update { it.copy(completingTaskIds = it.completingTaskIds + task.id) }
+        viewModelScope.launch {
+            try {
+                when (runCatching { tasksRepository.completeTask(task.id) }
+                    .onFailure { ModLog.e("SettingsViewModel: completeTask failed", it) }
+                    .getOrDefault(TaskCompletionResult.Error)) {
+                    TaskCompletionResult.Success, TaskCompletionResult.NotFound -> refreshTasks()
+                    TaskCompletionResult.PermissionRequired -> {
+                        showToast(com.homemode4miui.R.string.tasks_write_permission_required)
+                        requestTasksAccess()
+                    }
+                    TaskCompletionResult.ReadOnly -> showToast(com.homemode4miui.R.string.tasks_read_only)
+                    TaskCompletionResult.Error -> showToast(com.homemode4miui.R.string.tasks_complete_error)
+                }
+            } finally {
+                _uiState.update { it.copy(completingTaskIds = it.completingTaskIds - task.id) }
+            }
+        }
+    }
+
+    /** G5/M4：统一 Toast 出口，模块独立 string；Toast 自身也兜底（宿主零崩溃）。 */
+    private fun showToast(textRes: Int) {
+        runCatching {
+            android.widget.Toast.makeText(getApplication<Application>(), textRes, android.widget.Toast.LENGTH_SHORT).show()
+        }.onFailure { ModLog.e("SettingsViewModel: toast failed", it) }
+    }
+
+    /**
      * 宿主回带的快捷方式缩略图（Base64 PNG）→ ImageBitmap。
      * v2.9.155：图标设计器列表/预览需要真实图标，而模块进程没有 LauncherApps
      * 快捷方式图标权限（只有宿主有）；失败返回 null，列表退化为无图（可接受降级）。
@@ -204,6 +433,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val bridgedWeather = snapshot.weatherJson?.let { json ->
             runCatching { com.homemode4miui.bridge.GraceBridge.decodeWeatherWire(json) }.getOrNull()
         }
+        // 日历源同模式：宿主进程直读 Calendars 表，模块只解码快照（不再直读 provider）
+        val bridgedCalendarSources = snapshot.calendarSources.map { wire ->
+            CalendarSource(
+                id = wire.id, name = wire.name,
+                accountName = wire.accountName, accountType = wire.accountType,
+                color = wire.color, visible = wire.visible,
+            )
+        }
         // v2.9.154：桌面快捷方式并入设置侧 shortcutApps —— 图标设计器要能选中快捷方式。
         // 模块进程读不到宿主 saved_shortcuts 表，只能靠快照回带；key 必须与宿主
         // LauncherApp.key 逐字一致（shortcut:<pkg>/<Uri.encode(id)>），否则设计器
@@ -229,7 +466,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             current.copy(
                 isLoadingSettings = false,
                 settingsLoadFailed = !snapshot.ok,
-                settingsSaveFailed = false,
+                // 保存失败改为闩锁（saveFailedLatched）：快照到达不再无条件清除 ——
+                // 否则「校验判失败」会被紧随其后的下一份快照立刻抹掉，用户完全感知不到（G4）。
+                // 闩锁只由下一次真实保存动作清除（见 clearSaveFailed）。
+                settingsSaveFailed = saveFailedLatched,
                 settings = snapshot.settings,
                 hiddenAppKeys = snapshot.hiddenAppKeys,
                 folders = snapshot.folders,
@@ -254,10 +494,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         locked = it.locked, accessible = it.accessible, revision = it.revision, lockVersion = it.lockVersion)
                 } ?: current.privateSpace,
                 weather = bridgedWeather ?: current.weather,
+                // 宿主不可达（ok=false）的兜底快照没有日历字段 → 显式 Error，不误报权限缺失（G4/G5）
+                calendarSources = bridgedCalendarSources,
+                calendarSourcesStatus = if (snapshot.ok) snapshot.calendarSourcesStatus else ScheduleStatus.Error,
             )
         }
-        // 图标包顺序可能变了 → 应用列表装饰链刷新
-        refreshApps()
+        // 快照带来真实 calendarAgenda 开关 → 重算「立即刷新」能力位（G4）
+        updateCalendarCapabilityStatus()
+        // G7：快照带来真实 tasksOrg 开关/选中列表 → 按权威设置重拉任务 provider
+        refreshTasks()
+        // 图标包顺序可能变了 → 应用列表装饰链刷新（不回发 REQUEST_SNAPSHOT，避免自激）
+        loadAppsFromSnapshotCatalog()
         // C 组（C4）：weatherLocationId 变化 → 宿主天气引擎按首选城市重读（新数据随快照回带）
         if (previousWeatherLocationId != snapshot.settings.weatherLocationId) {
             send(GraceSettingsBridge.Cmd.WEATHER_REFRESH)
@@ -267,6 +514,25 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     // ================= 写路径（乐观更新 + 桥命令）=================
 
     val actions = LauncherActions(
+        // 审计修缮（CODE_AUDIT_2026-10-16 一-10）：此前 no-op，高级页「设为默认启动器」
+        // 点了无反应。注意 DefaultHome.requestIntent() 已被移除且**不能**在模块进程重新
+        // 请求 HOME 角色 —— 本模块是 hook 宿主 com.miui.home 的 LSPosed 模块，宿主桌面
+        // 本身就是系统默认启动器；由 HomeMode4Miui 抢 HOME 角色会直接破坏桌面。
+        // 故接系统「默认应用 → 桌面」选择页（ACTION_HOME_SETTINGS），把选择权交还用户，
+        // 语义诚实且零副作用。全 catch（M7：本进程崩不得）。
+        requestDefaultHome = {
+            runCatching {
+                getApplication<Application>().startActivity(
+                    Intent(android.provider.Settings.ACTION_HOME_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { ModLog.e("SettingsViewModel: requestDefaultHome failed", it) }
+        },
+        // 审计修缮（2026-12-08）：壁纸页「选择壁纸」此前只有 LauncherActions 的默认空
+        // lambda，全仓无实现 → 点击零反应。按 Android 标准 ACTION_SET_WALLPAPER 拉起
+        // 系统壁纸选择器；模块 App 进程需 FLAG_ACTIVITY_NEW_TASK。
+        // G5/M7：resolveActivity 预检 + 全 catch；无选择器/启动失败均 ModLog + Toast
+        // 提示（复用既有 grace_action_unavailable，M4 不新增宿同名 string）。
+        chooseWallpaper = { chooseWallpaper() },
         requestPrivateSpace = { _, onResult -> onResult() }, // 降级：v1 无建档面（见头注）
         closePrivateSpace = { send(GraceSettingsBridge.Cmd.PS_CLOSE) },
         // 审计修缮（2026-10-16）：接上现成执行端（此前 no-op，私密空间「系统设置」点击无反应）
@@ -315,6 +581,31 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val keys = next.filter { it.widget == null }.map { it.key }
             send(GraceSettingsBridge.Cmd.SAVE_POPUP, owner.key, json = JSONArray(keys).toString())
         },
+        // G-7（首页编辑器）：收藏增删 / 收藏序重排（此前均未赋值 = 默认空实现，首页编辑器
+        // 勾选与拖拽排序会「点了没反应」）。
+        //   - toggleFavorite：收藏成员存宿主 SP（FavoritesStore），模块进程无写权 →
+        //     乐观更新本地 favoriteOrder/favoriteKeys + TOGGLE_FAVORITE 命令（宿主 toggle 后
+        //     回推快照收敛，G4；与 toggleCategoryItem 的收藏类别支路同一条既有命令）。
+        //   - reorderFavorites：同上游 LauncherViewModel.reorderFavorites —— 首页顺序单一来源
+        //     homeLayout.homeOrder，mergeHomeOrder 保留暂不可见的旧项；经 applySettingsSuspend
+        //     的 diffRow → MUTATE_SETTINGS(homeLayoutJson) 增量落宿主 Room（无需新桥命令）。
+        toggleFavorite = { app ->
+            val state = _uiState.value
+            val current = (state.favoriteOrder + state.favoriteKeys).distinct()
+            val order = if (app.key in state.favoriteKeys) current.filterNot { it == app.key }
+                else current + app.key
+            _uiState.update { it.copy(favoriteOrder = order, favoriteKeys = order.toSet()) }
+            send(GraceSettingsBridge.Cmd.TOGGLE_FAVORITE, arg1 = app.key)
+        },
+        reorderFavorites = { keys ->
+            val state = _uiState.value
+            val visibleOrder = state.homeItems.map { it.key }
+            mutateSettingsDirect { current ->
+                current.copy(homeLayout = current.homeLayout.copy(
+                    homeOrder = com.galaxyrio.gracelauncher.data.mergeHomeOrder(keys,
+                        current.homeLayout.homeOrder ?: visibleOrder)))
+            }
+        },
         // hotfix folders2：弹层 widget 宿主特有 —— 走 moveWidget 同款桥命令 + 关设置页，
         // 宿主 Route 收 ADD_POPUP_WIDGET 开 WidgetPicker 弹层模式（ownerKey 随行）
         addPopupWidget = { owner, _ ->
@@ -322,7 +613,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             viewModelScope.launch { _closeRequests.emit(Unit) }
         },
         // 审计修缮（2026-10-16）：移除 categorize/copyPackageName/storePage/newEvent/
-        // openEvent/refreshAgenda/themedIcons 赋值 —— 对应 LauncherActions 字段零消费已删。
+        // openEvent/themedIcons 赋值 —— 对应 LauncherActions 字段零消费已删。
+        // refreshAgenda 于 2026-12-08 按 P12 日历页重新接线（见 refreshAgendaFromSettings）。
+        refreshAgenda = { refreshAgendaFromSettings() },
+        // G7：日历源多选页刷新 = 请求宿主快照（宿主直读 Calendars 表，显式 ScheduleStatus）
+        refreshCalendarSources = { refreshCalendarSources() },
         textMode = { mode -> send(GraceSettingsBridge.Cmd.TEXT_MODE, mode.name); _uiState.update { it.copy(textMode = mode) } },
         refreshIconPacks = ::refreshIconPacks,
         refreshApps = ::refreshApps,
@@ -331,7 +626,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 val (old, new) = settingsWriteMutex.withLock {
                     val current = _uiState.value.settings
                     val next = transform(current)
-                    _uiState.update { it.copy(settings = next, settingsSaveFailed = false) }
+                    clearSaveFailed()
+                    _uiState.update { it.copy(settings = next) }
                     current to next
                 }
                 GraceSettingsBridge.diffRow(old, new)?.let { delta ->
@@ -339,10 +635,54 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     com.homemode4miui.util.ModLog.i(
                         "GraceSettings diffRow keys=" + delta.keys().asSequence().toList().toString())
                     send(GraceSettingsBridge.Cmd.MUTATE_SETTINGS, json = delta.toString())
+                    armSaveVerify(delta)
                 }
             }
         },
         applyClockStyle = { style -> applySettingsSuspend { it.copy(clockStyle = style) } },
+        // D13 闭环 + G-5：
+        // [G-5] 上游 applyAgendaAppearance 是「外观 + 面板 widget」的原子提交
+        // （LauncherSettingsRepository.saveAgendaAppearance）：外观 normalize 且不覆盖
+        // 日程面板自选的 lastCreateAction；widget 草稿来自 AgendaWidgetDraftKey 行，
+        // 与已保存的 AgendaWidgetKey 行/首页 homeLayout.widgetId 一起做引用回收。
+        // 之前 widget != null 分支只记日志仍返回 true（草稿从未落库，G-5 差距），
+        // 现在走新桥命令 SAVE_AGENDA_APPEARANCE（payload 见 GraceSettingsBridge.Cmd），
+        // 宿主同事务落库并回收旧 widgetId；本侧乐观更新 settings/popups + armSaveVerify
+        // 回读 agendaAppearanceJson 收敛（同 applySettingsSuspend，G4）。
+        // widget == null 同样走该命令（上游语义：selected==null → 删 AgendaWidgetKey，
+        // 即外观页移除已选 widget）；因此不能再走仅外观的 MUTATE_SETTINGS 旧路径。
+        applyAgendaAppearance = { appearance, widget -> commitAgendaAppearance(appearance, widget) },
+        // D13：日程外观页「添加 widget」= 上游 WidgetSetupActivity(EXTRA_POPUP_OWNER=
+        // AgendaWidgetDraftKey)。宿主 Route 已有 ADD_POPUP_WIDGET 消费端（WidgetPicker
+        // 落 app_popups），复用即可，无需新桥命令；关设置页回桌面选 widget。
+        addAgendaWidget = {
+            send(GraceSettingsBridge.Cmd.ADD_POPUP_WIDGET,
+                arg1 = com.galaxyrio.gracelauncher.data.AgendaWidgetDraftKey)
+            viewModelScope.launch { _closeRequests.emit(Unit) }
+        },
+        // 装机实测（2026-12-08）：媒体外观页保存恒报「未能保存更改」——
+        // LauncherActions.applyMediaStyle 只有声明（默认 { false }）全仓无实现，
+        // MediaPlayerAppearanceSettings.saveAndExit 拿到 false 就弹保存失败 Toast。
+        // 与 applyClockStyle / applyIconDesign 同构：写 settings.mediaStyle →
+        // diffRow 出 mediaStyleJson 增量 → MUTATE_SETTINGS 上行 → 宿主
+        // GraceSettingsHostEngine.applyDelta 落 Room（mediaStyleJson 列，5 落点已齐）。
+        // 返回值语义：写库路径抛异常 → false（设置页弹保存失败，不静默 true，G4）；
+        // 正常 → true。applySettingsSuspend 内部已 catch，不外抛（M7 宿主零崩溃）。
+        applyMediaStyle = { style -> applySettingsSuspend { it.copy(mediaStyle = style) } },
+        // G7 + G-5：日程外观页「放弃更改」= 发桥命令让宿主删 app_popups 草稿行并回收
+        // 草稿 widgetId（宿主 discardAgendaWidgetDraft → HomeWidgetHost.deleteAppWidgetId），
+        // 模块侧同步乐观移除草稿 popup。返回值语义：可以发起即 true（UI 退出）；
+        // 广播失败由 send() 记日志且快照不会更新 —— M7 下不崩不卡死。
+        discardAgendaWidgetDraft = {
+            runCatching {
+                send(GraceSettingsBridge.Cmd.DISCARD_AGENDA_WIDGET_DRAFT)
+                _uiState.update { it.copy(popups = it.popups - AgendaWidgetDraftKey) }
+                true
+            }.getOrElse { error ->
+                ModLog.e("SettingsViewModel: discardAgendaWidgetDraft failed", error)
+                false
+            }
+        },
         applyIconDesign = { choice -> applySettingsSuspend { it.copy(iconDesign = choice) } },
         deleteIconDesigns = { keys ->
             _uiState.update { it.copy(itemIcons = it.itemIcons - keys) }
@@ -414,13 +754,27 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         // 合并为一次宿主批量查询（结果缓存到本次设置页会话；图标跨桥为空，登记降级）
         shortcuts = { app -> shortcutsViaBridge(app) },
         cachedShortcuts = { _ -> null },
-        // 审计修缮（2026-10-16）：移除 prepareShortcuts/reorderFavorites/launchAppAt/
-        // launchSearchApp 赋值 —— 字段零消费已删（收藏重排在宿主 shim 面直走
-        // GraceHomeViewModel.reorderFavorites，不经桥）。
+        // 审计修缮（2026-10-16）：移除 prepareShortcuts/launchAppAt/launchSearchApp 赋值 ——
+        // 字段零消费已删。（reorderFavorites 于 2026-12-20 G-7 重新接线，见上方
+        // toggleFavorite/reorderFavorites 两项；收藏编辑宿主 shim 面仍直走
+        // GraceHomeViewModel.reorderFavorites，不经桥。）
         launchShortcutAt = null,
         launchShortcut = {},
         requestMediaAccess = { openNotificationListenerSettings() },
         requestWeatherAccess = { refreshWeather() }, // provider permission 模块 manifest 自持
+        // G7 ②：模块 READ_CALENDAR → 模块应用详情；宿主 READ_CALENDAR → 宿主应用详情。
+        requestCalendarAccess = { requestCalendarAccess() },
+        // D13 A3：TasksSettings 页「打开 Tasks.org」/「获取应用」此前点了无反应。
+        // 只依赖 Android 标准 Intent（无新增权限、无 provider），故低风险实现；
+        // G7 补齐 provider 权限声明 + 引导 UI 后，以下 5 项 action 同步闭环。
+        newTask = { openTasksApp(newTask = true) },
+        openTasks = { openTasksApp(newTask = false) },
+        getTasks = { openTasksWebsite() },
+        refreshTasks = { refreshTasks() },
+        requestTasksAccess = { requestTasksAccess() },
+        openTasksAccessSettings = { requestTasksAccess() },
+        openTask = { task -> openTask(task) },
+        completeTask = { task -> completeTask(task) },
         // 上游同步补漏：原为 no-op 占位（"桌面 widget 编辑走宿主"），效率页
         // 「添加自定义小组件」点击无反应。对齐 moveWidget 跨进程模式：发命令 +
         // 关设置页，桌面 Route 收 ADD_WIDGET 开 WidgetPicker。
@@ -495,14 +849,72 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         },
     )
 
+    /**
+     * G-5：日程外观 + 面板 widget 的原子提交（跨进程版上游 LauncherViewModel.applyAgendaAppearance）。
+     *
+     * 与 applySettingsSuspend 同构（乐观更新 + 桥命令 + armSaveVerify 回读），差异：
+     *  - 走 SAVE_AGENDA_APPEARANCE 而非 MUTATE_SETTINGS：宿主在同一 Room 事务里更新
+     *    agendaAppearance、写/删 AgendaWidgetKey、删 AgendaWidgetDraftKey，并回收不再被
+     *    任何 popup/homeLayout 引用的 widgetId（saveAgendaAppearance 逐字移植上游）；
+     *  - widget == null 也走该命令（上游语义：selected==null → 删 AgendaWidgetKey，
+     *    「外观页移除已选 widget」才能生效）；外观无变化时 diffRow 为 null 不能用于
+     *    跳过发送，故始终发命令、始终校验 agendaAppearanceJson。
+     *  - 本地 popups 同步乐观收敛：草稿行移除；选中 widget 写入 AgendaWidgetKey 行
+     *    （与宿主 PopupItem("widget:<id>", layout) 编码一致），随后由宿主快照覆盖。
+     */
+    private suspend fun commitAgendaAppearance(appearance: AgendaAppearance, widget: HomeLayout?): Boolean =
+        try {
+            settingsWriteMutex.withLock {
+                val current = _uiState.value.settings
+                val nextAppearance = appearance.normalized().copy(
+                    lastCreateAction = current.agendaAppearance.lastCreateAction)
+                val selected = widget?.takeIf { it.hasWidget }
+                clearSaveFailed()
+                _uiState.update { state ->
+                    val popups = state.popups.toMutableMap().apply {
+                        remove(AgendaWidgetDraftKey)
+                        if (selected == null) remove(AgendaWidgetKey)
+                        else put(AgendaWidgetKey, listOf(PopupItem("widget:${selected.widgetId}", selected)))
+                    }
+                    state.copy(
+                        settings = state.settings.copy(agendaAppearance = nextAppearance),
+                        popups = popups,
+                    )
+                }
+                val payload = JSONObject()
+                    .put("agendaAppearanceJson", nextAppearance.encode())
+                    .put("widgetJson", selected?.encode() ?: JSONObject.NULL)
+                send(GraceSettingsBridge.Cmd.SAVE_AGENDA_APPEARANCE, json = payload.toString())
+                // 回读校验：提交后宿主的权威态应为 —— 外观列 = 刚写入值；AgendaWidgetKey 行 =
+                // 选中 widget（selected==null 则行不存在）；AgendaWidgetDraftKey 行不存在。
+                // 外观未改仅改 widget 时，靠 popups 期望识别宿主是否真的落库（见 pendingPopupExpected）。
+                val expectedPopups: Map<String, List<PopupItem>> = mapOf(
+                    AgendaWidgetDraftKey to emptyList<PopupItem>(),
+                    AgendaWidgetKey to if (selected == null) emptyList()
+                        else listOf(PopupItem("widget:${selected.widgetId}", selected)),
+                )
+                armSaveVerify(JSONObject().put("agendaAppearanceJson", nextAppearance.encode()), expectedPopups)
+            }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ModLog.e("SettingsViewModel: commitAgendaAppearance failed", error)
+            markSaveFailed()
+            false
+        }
+
     private suspend fun applySettingsSuspend(transform: (LauncherSettings) -> LauncherSettings): Boolean =
         try {
             settingsWriteMutex.withLock {
                 val current = _uiState.value.settings
                 val next = transform(current)
-                _uiState.update { it.copy(settings = next, settingsSaveFailed = false) }
+                clearSaveFailed()
+                _uiState.update { it.copy(settings = next) }
                 GraceSettingsBridge.diffRow(current, next)?.let { delta ->
                     send(GraceSettingsBridge.Cmd.MUTATE_SETTINGS, json = delta.toString())
+                    // C 方案：发出增量后登记「待校验表」+ 起超时兜底（见 armSaveVerify）。
+                    armSaveVerify(delta)
                 }
             }
             true
@@ -510,12 +922,189 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             throw cancelled
         } catch (error: Exception) {
             ModLog.e("SettingsViewModel: apply failed", error)
-            _uiState.update { it.copy(settingsSaveFailed = true) }
+            markSaveFailed()
             false
         }
 
     private fun mutateSettingsDirect(transform: (LauncherSettings) -> LauncherSettings) {
         viewModelScope.launch { applySettingsSuspend(transform) }
+    }
+
+    // ================= 保存后回读校验（C 方案）=================
+    //
+    // 为什么不用 ack：sendBroadcast 是单向的，把 send() 改成返回 Boolean 只能捕获
+    // 「广播构造失败」（极罕见），真正丢设置的场景全在 send 成功之后 —— 宿主进程
+    // 没收到（MIUI 省电拦截/被杀）、token 校验失败被丢弃、宿主落 Room 抛异常。
+    // 加 ack 广播则 MIUI 可能连 ack 一起拦 → 产生「假失败」，体验更差。
+    // 故改为：保存后主动 REQUEST_SNAPSHOT 拉权威快照，比对「刚写的列」是否等于期望值。
+    //
+    // 比对方式：待校验表存的是 GraceSettingsBridge.diffRow 产出的 delta（值来自
+    // encodeRow(new)，与 DB 列名同源）；快照到达时对 encodeRow(snapshot.settings)
+    // 取同名列比较。JSON 列（clockStyleJson / mediaStyleJson / iconDesignJson /
+    // shortcutsFoldersJson …）走结构化比对，键序/空白差异不算失败，避免假失败。
+    //
+    // 不一致不立即判失败：可能是上一条命令的在途快照（宿主 80ms 合并窗口），故只
+    // 记日志并继续等；只有超时（SAVE_VERIFY_TIMEOUT_MS）仍不一致才报失败。全程
+    // runCatching 兜底（M7：比对逻辑本身不得抛异常）。
+
+    /** 待校验表：DB 列名 → 期望值（encodeRow 产物，与 MUTATE_SETTINGS delta 同源）。 */
+    private val pendingExpected = LinkedHashMap<String, Any?>()
+    /**
+     * G-5：弹层期望（ownerKey → 期望的 PopupItem 列表；空列表 = 该行应不存在）。
+     * 与 pendingExpected 同批登记：日程外观未改、仅提交/移除 widget 时 settings 列与旧值
+     * 相同（单靠列比对会「假成功」），必须同时比对快照 app_popups 才能识别宿主是否真落库。
+     */
+    private val pendingPopupExpected = LinkedHashMap<String, List<PopupItem>>()
+    private val verifyLock = Any()
+    private var verifyJob: Job? = null
+    /** 最近一份权威快照的行编码 / popupsJson（超时兜底打日志用）。 */
+    private var lastSnapshotRow: JSONObject? = null
+    private var lastSnapshotPopups: Map<String, String>? = null
+    /**
+     * 保存失败闩锁：置位后由快照回推保持，直到下一次真实保存动作清除。
+     * 修复「校验判失败 → 下一份快照立刻把 settingsSaveFailed 抹回 false」的静默失败。
+     */
+    @Volatile private var saveFailedLatched = false
+
+    private fun markSaveFailed() {
+        saveFailedLatched = true
+        _uiState.update { it.copy(settingsSaveFailed = true) }
+    }
+
+    private fun clearSaveFailed() {
+        saveFailedLatched = false
+        _uiState.update { it.copy(settingsSaveFailed = false) }
+    }
+
+    /** 登记期望值并起超时兜底；连续保存（拖滑块）会重置计时，不会中途误报。 */
+    private fun armSaveVerify(delta: JSONObject, popups: Map<String, List<PopupItem>> = emptyMap()) {
+        val keys = runCatching { delta.keys().asSequence().toList() }.getOrDefault(emptyList())
+        if (keys.isEmpty() && popups.isEmpty()) return
+        synchronized(verifyLock) {
+            keys.forEach { key -> pendingExpected[key] = delta.opt(key) }
+            popups.forEach { (owner, items) -> pendingPopupExpected[owner] = items }
+        }
+        verifyJob?.cancel()
+        verifyJob = viewModelScope.launch {
+            // MUTATE_SETTINGS 已上行；再拉一次快照触发宿主回推权威态。
+            send(GraceSettingsBridge.Cmd.REQUEST_SNAPSHOT)
+            var waited = 0L
+            while (waited < SAVE_VERIFY_TIMEOUT_MS) {
+                delay(SAVE_VERIFY_RETRY_MS)
+                waited += SAVE_VERIFY_RETRY_MS
+                if (isPendingEmpty()) return@launch
+                // 宿主可能没收到 MUTATE（省电拦截）→ 重发拉取请求，不重发写入。
+                send(GraceSettingsBridge.Cmd.REQUEST_SNAPSHOT)
+            }
+            if (isPendingEmpty()) return@launch
+            val detail = describeMismatch()
+            clearPending()
+            ModLog.e("SettingsViewModel: save verify FAILED after " + SAVE_VERIFY_TIMEOUT_MS
+                + "ms: " + detail, null)
+            markSaveFailed()
+        }
+    }
+
+    /** 快照到达时比对待校验表；全部一致 → 清表（成功），否则保留等下一份/超时。 */
+    private fun verifyAgainstSnapshot(snapshot: GraceSettingsBridge.Snapshot) {
+        val expected = synchronized(verifyLock) {
+            if (pendingExpected.isEmpty() && pendingPopupExpected.isEmpty()) return
+            LinkedHashMap(pendingExpected) to LinkedHashMap(pendingPopupExpected)
+        }
+        if (!snapshot.ok) return // 宿主引擎不可达 → 交给超时兜底，不在此判失败
+        val actual = runCatching { GraceSettingsBridge.encodeRow(snapshot.settings) }.getOrNull() ?: return
+        val mismatched = expected.first.filter { (key, want) -> !valuesEqual(want, actual.opt(key)) }
+        val mismatchedPopups = expected.second.filter { (owner, want) ->
+            !popupMatches(owner, want, snapshot.popupsJson)
+        }
+        if (mismatched.isEmpty() && mismatchedPopups.isEmpty()) {
+            clearPending()
+            verifyJob?.cancel()
+            verifyJob = null
+            ModLog.i("SettingsViewModel: save verify ok keys=" + expected.first.keys.toString()
+                + " popups=" + expected.second.keys.toString())
+            return
+        }
+        // 不立即判失败：在途/陈旧快照的可能仍在（宿主 80ms 合并窗口）。
+        ModLog.i("SettingsViewModel: save verify pending mismatch (awaiting newer snapshot): "
+            + mismatched.entries.joinToString("; ") { (k, v) -> k + " expected=" + v + " actual=" + actual.opt(k) }
+            + mismatchedPopups.entries.joinToString("; ") { (k, v) -> k + " expectedPopups=" + PopupItem.encode(v) })
+    }
+
+    /**
+     * G-5：弹层期望比对 —— 快照 popupsJson 原文解出后按同一编码器（PopupItem.encode）比对；
+     * 宿主行不存在 = 空列表（编码为 "[]"），与空期望等价。全程 runCatching（M7）。
+     */
+    private fun popupMatches(owner: String, want: List<PopupItem>, popupsJson: Map<String, String>?): Boolean =
+        runCatching {
+            val actual = popupsJson?.get(owner)?.let { PopupItem.decode(it) }.orEmpty()
+            PopupItem.encode(actual) == PopupItem.encode(want)
+        }.getOrDefault(false)
+
+    private fun isPendingEmpty(): Boolean = synchronized(verifyLock) {
+        pendingExpected.isEmpty() && pendingPopupExpected.isEmpty()
+    }
+
+    private fun clearPending() {
+        // 只清表，不取消 verifyJob —— 超时路径里本函数就在 verifyJob 协程内调用，
+        // 自取消会让紧随其后的 ModLog/markSaveFailed 处于 cancelling 态（脆弱）。
+        synchronized(verifyLock) { pendingExpected.clear(); pendingPopupExpected.clear() }
+    }
+
+    private fun describeMismatch(): String {
+        val expected = synchronized(verifyLock) { LinkedHashMap(pendingExpected) }
+        val expectedPopups = synchronized(verifyLock) { LinkedHashMap(pendingPopupExpected) }
+        val actual = lastSnapshotRow
+        val popupNote = if (expectedPopups.isEmpty()) "" else " popups=" + expectedPopups.keys
+        if (actual == null) return "no snapshot received (host unreachable?) keys=" + expected.keys + popupNote
+        val bad = expected.filter { (key, want) -> !valuesEqual(want, actual.opt(key)) }
+        val badPopups = expectedPopups.filter { (owner, want) ->
+            !popupMatches(owner, want, lastSnapshotPopups)
+        }
+        if (bad.isEmpty() && badPopups.isEmpty()) {
+            return "snapshot matched but arrived after timeout keys=" + expected.keys + popupNote
+        }
+        return bad.entries.joinToString("; ") { (k, v) -> k + " expected=" + v + " actual=" + actual.opt(k) } +
+            badPopups.entries.joinToString("; ") { (k, v) -> k + " expectedPopups=" + PopupItem.encode(v) }
+    }
+
+    /**
+     * 列值等价判定。JSON 列按结构比对（键序/空白不算差异），数值列跨进程类型
+     * 归一（Integer vs Long），其余按 equals。全程不抛异常（M7）。
+     */
+    private fun valuesEqual(expected: Any?, actual: Any?): Boolean = runCatching {
+        if (expected == null && actual == null) return@runCatching true
+        if (expected is Number && actual is Number) return@runCatching expected.toDouble() == actual.toDouble()
+        if (expected is String && actual is String) {
+            val oa = runCatching { JSONObject(expected) }.getOrNull()
+            val ob = runCatching { JSONObject(actual) }.getOrNull()
+            if (oa != null && ob != null) return@runCatching jsonEquals(oa, ob)
+            val aa = runCatching { JSONArray(expected) }.getOrNull()
+            val ab = runCatching { JSONArray(actual) }.getOrNull()
+            if (aa != null && ab != null) return@runCatching jsonEquals(aa, ab)
+        }
+        expected == actual
+    }.getOrDefault(false)
+
+    private fun jsonEquals(a: Any?, b: Any?): Boolean = when {
+        a is JSONObject && b is JSONObject -> {
+            val ka = a.keys().asSequence().toSet()
+            val kb = b.keys().asSequence().toSet()
+            ka == kb && ka.all { jsonEquals(a.opt(it), b.opt(it)) }
+        }
+        a is JSONArray && b is JSONArray ->
+            a.length() == b.length() && (0 until a.length()).all { jsonEquals(a.opt(it), b.opt(it)) }
+        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        else -> a == b
+    }
+
+    private companion object {
+        /** 保存后回读校验总超时：超时仍不一致才报失败（避免「假失败」）。 */
+        const val SAVE_VERIFY_TIMEOUT_MS = 4_000L
+        /** 校验期间重发 REQUEST_SNAPSHOT 的间隔（约 3 次重试，不产生广播风暴）。 */
+        const val SAVE_VERIFY_RETRY_MS = 1_200L
+        /** 日历刷新按钮的 Loading 反馈时长（宿主 AgendaFeed 800ms 防抖 + 查询余量）。 */
+        const val AGENDA_REFRESH_FEEDBACK_MS = 1_400L
     }
 
     /** SET_ITEM_ICON 已内联乐观路径。 */
@@ -586,7 +1175,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             throw cancelled
         } catch (error: Exception) {
             ModLog.e("SettingsViewModel: rememberShortcut failed", error)
-            _uiState.update { it.copy(settingsSaveFailed = true) }
+            markSaveFailed()
             false
         }
     }
@@ -601,6 +1190,38 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private fun sendAndTrue(block: () -> Unit): suspend () -> Boolean = {
         block(); true
+    }
+
+    /**
+     * 壁纸页「选择壁纸」→ 系统壁纸选择器（契约 G5 降级路径、M7 零崩溃）。
+     * 预检 resolveActivity：无选择器时不能静默，ModLog + Toast 明确告知用户；
+     * 启动本身也全 catch（MIUI 可能临时拒绝跨进程 Activity 启动）。
+     */
+    private fun chooseWallpaper() {
+        val context = getApplication<Application>()
+        val intent = Intent(Intent.ACTION_SET_WALLPAPER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val resolved = runCatching {
+            context.packageManager.resolveActivity(intent,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        }.onFailure { ModLog.e("SettingsViewModel: resolve wallpaper picker failed", it) }.getOrNull()
+        if (resolved == null) {
+            ModLog.e("SettingsViewModel: no wallpaper picker available", null)
+            showWallpaperUnavailable(context)
+            return
+        }
+        runCatching { context.startActivity(intent) }.onFailure { error ->
+            ModLog.e("SettingsViewModel: chooseWallpaper failed", error)
+            showWallpaperUnavailable(context)
+        }
+    }
+
+    /** G5：不可用提示走模块已有 grace_ 文案（M4，勿复用宿主同名 string）；Toast 自身也兜底。 */
+    private fun showWallpaperUnavailable(context: android.content.Context) {
+        runCatching {
+            android.widget.Toast.makeText(context,
+                com.homemode4miui.R.string.grace_action_unavailable,
+                android.widget.Toast.LENGTH_SHORT).show()
+        }.onFailure { ModLog.e("SettingsViewModel: wallpaper unavailable toast failed", it) }
     }
 
     private fun openAppDetails(app: LauncherApp) {
@@ -662,6 +1283,52 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             getApplication<Application>().startActivity(intent)
         }.onFailure { com.homemode4miui.util.ModLog.e("openUsageAccessSettings failed", it) }
+    }
+
+    /** D13 A3：Tasks.org 入口（低风险 Intent 面）；provider/权限动作不在此处。 */
+    private fun openTasksApp(newTask: Boolean) {
+        val context = getApplication<Application>()
+        val packageName = com.galaxyrio.gracelauncher.data.tasks.TasksRepository.Package
+        val explicit = if (newTask) Intent(Intent.ACTION_VIEW)
+            .setClassName(packageName, "com.todoroo.astrid.activity.MainActivity")
+            .putExtra("open_task", 0)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else null
+        val launched = explicit?.let { intent ->
+            runCatching { context.startActivity(intent) }
+                .onFailure { ModLog.e("SettingsViewModel: newTask explicit intent failed", it) }.isSuccess
+        } ?: false
+        if (launched) return
+        val home = runCatching { context.packageManager.getLaunchIntentForPackage(packageName) }
+            .onFailure { ModLog.e("SettingsViewModel: Tasks.org launch intent probe failed", it) }
+            .getOrNull()?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (home == null) {
+            showTasksUnavailable(context)
+            return
+        }
+        if (!runCatching { context.startActivity(home) }
+                .onFailure { ModLog.e("SettingsViewModel: openTasks failed", it) }.isSuccess) {
+            showTasksUnavailable(context)
+        }
+    }
+
+    /** D13 A3：TasksSettings「获取应用」= 上游 actions.getTasks（tasks.org 官网）。 */
+    private fun openTasksWebsite() {
+        val context = getApplication<Application>()
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://tasks.org"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!runCatching { context.startActivity(intent) }
+                .onFailure { ModLog.e("SettingsViewModel: openTasksWebsite failed", it) }.isSuccess) {
+            showTasksUnavailable(context)
+        }
+    }
+
+    /** G5/M4：复用模块独立 string，不碰宿主同名资源；Toast 自身也兜底。 */
+    private fun showTasksUnavailable(context: android.content.Context) {
+        runCatching {
+            android.widget.Toast.makeText(context,
+                com.homemode4miui.R.string.grace_action_unavailable,
+                android.widget.Toast.LENGTH_SHORT).show()
+        }.onFailure { ModLog.e("SettingsViewModel: tasks unavailable toast failed", it) }
     }
 
     private fun openWeatherApp() {

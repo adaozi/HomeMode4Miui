@@ -11,6 +11,8 @@ data class AppListLayout(
     val order: List<String>? = null,
     val showGraceLauncher: Boolean = true,
     val showGraceSettings: Boolean = true,
+    /** 上游 1.3.0：应用列表起始高度与首页内容对齐（替代固定偏移）。 */
+    val alignWithHome: Boolean = false,
 ) {
     /** Empty categories remain selectable blocks even when their runtime headings are hidden. */
     fun orderedKeys(categories: List<AppCategory>): List<String> {
@@ -27,6 +29,7 @@ data class AppListLayout(
         value.order?.let { put("order", JSONArray(it)) }
         put("showGraceLauncher", value.showGraceLauncher)
         put("showGraceSettings", value.showGraceSettings)
+        put("alignWithHome", value.alignWithHome)
     } }
 
     companion object {
@@ -39,6 +42,7 @@ data class AppListLayout(
             },
             showGraceLauncher = value.optBoolean("showGraceLauncher", true),
             showGraceSettings = value.optBoolean("showGraceSettings", true),
+            alignWithHome = value.optBoolean("alignWithHome", false),
         ).normalized()
     }
 }

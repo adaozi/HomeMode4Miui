@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.homemode4miui.R
 import com.galaxyrio.gracelauncher.data.licenses.LibraryLicense
 import com.galaxyrio.gracelauncher.data.licenses.LicensesRepository
+import com.galaxyrio.gracelauncher.data.licenses.toWebUrlOrNull
 import com.galaxyrio.gracelauncher.ui.components.LauncherIcon
 import com.galaxyrio.gracelauncher.ui.components.LauncherSymbol
 import kotlinx.coroutines.CancellationException
@@ -248,7 +249,8 @@ private fun LibraryLicenseDetails(library: LibraryLicense, modifier: Modifier) {
         LicenseMetadataRow(R.drawable.ms_code, stringResource(R.string.licenses_artifact_id), coordinates)
         LicenseMetadataRow(R.drawable.ms_person, stringResource(R.string.licenses_developer), library.developers.joinToString().ifBlank { stringResource(R.string.licenses_unknown_developer) })
         LicenseMetadataRow(R.drawable.ms_account_balance, stringResource(R.string.licenses_license), library.licenses.joinToString { it.name }.ifBlank { stringResource(R.string.licenses_unknown) })
-        library.website?.let { website ->
+        // 上游 v1.2.4（P13）：外跳前经 toWebUrlOrNull 收敛，非 http(s) 一律不渲染按钮。
+        library.website?.toWebUrlOrNull()?.let { website ->
             TextButton(onClick = { openUri(website) }, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
                 Box(Modifier.width(LicenseLeadingColumnWidth), contentAlignment = Alignment.Center) {
                     Icon(painterResource(R.drawable.ms_link), null, Modifier.size(22.dp))
@@ -259,7 +261,7 @@ private fun LibraryLicenseDetails(library: LibraryLicense, modifier: Modifier) {
         }
         library.licenses.forEach { license ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { license.url?.let(openUri) }, enabled = license.url != null) {
+                TextButton(onClick = { license.url?.toWebUrlOrNull()?.let(openUri) }, enabled = license.url?.toWebUrlOrNull() != null) {
                     Text(if (library.licenses.size == 1) stringResource(R.string.licenses_full_text) else stringResource(R.string.licenses_named_full_text, license.name))
                 }
             }
